@@ -125,7 +125,7 @@ Jangan menjadikan request `GET /api/events` sebagai mekanisme utama untuk mengir
 
 ## 7. Tahapan rollout
 
-1. Tetapkan arti “verified”, durasi kalender, masa tenggang, kebijakan event selesai, dan batas slot pin.
+1. Tetapkan arti “verified” (verified artinya user dapat melakukan posting event, jika tidak verified maka user tidak dapat melakukannya, hanya bisa melihat event dan mendaftar event yang ada saja), durasi kalender (secara default event akan dihapus ketika melewati 7 hari setelah selesai jika tidak diperpanjang, dan user hanya bisa memosting event dalam rentang waktu 1 bulan ke depan), masa tenggang (untuk masa tenggang event yang telah selesai yang telah lewat 7 hari adalah 1 hari dan selama itu event tidak muncul atau ditangguhkan. Untuk akun non-verified tidak ada masa tenggang pembayaran, sedangkan untuk masa tenggang pembayaran. Untuk masa tenggang pembayaran adalah 1 jam ketika ingin melakukan pembayaran), kebijakan event selesai (event selesai ketika waktu pelaksaan event sudah lewat), dan batas slot pin (3 pin untuk tiap kategori dan 3 slot untuk "Feature event" yang ditampilkan paling pertama di halaman beranda dan berlaku di "Semua kategori" pada halaman Jelajahi Event).
 2. Buat migration/skema serta dukungan grant manual admin.
 3. Terapkan pemeriksaan akses server-side dan uji seluruh jalur pengajuan.
 4. Integrasikan pembayaran akses posting dan webhook; mulai dengan sandbox.
