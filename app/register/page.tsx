@@ -2,11 +2,9 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 
 export default function RegisterPage() {
-  const router = useRouter();
   const { register } = useAuth();
 
   const [name, setName] = useState("");
@@ -16,10 +14,13 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
+  const [isResending, setIsResending] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
+    setInfoMsg("");
 
     if (!name.trim() || !email.trim() || !university.trim() || !password) {
       setErrorMsg("Mohon lengkapi seluruh formulir registrasi termasuk universitas.");
@@ -39,11 +40,31 @@ export default function RegisterPage() {
     setIsLoading(true);
     try {
       await register({ name: name.trim(), email: email.trim(), university: university.trim(), password });
-      setIsLoading(false);
-      router.push("/profil");
+      setInfoMsg(`Email verifikasi telah dikirim ke ${email.trim()}. Verifikasi email sebelum masuk.`);
     } catch (error) {
-      setIsLoading(false);
       setErrorMsg(error instanceof Error ? error.message : "Registrasi gagal.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setErrorMsg("");
+    setInfoMsg("");
+    setIsResending(true);
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Email verifikasi gagal dikirim.");
+      setInfoMsg(result.message);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Email verifikasi gagal dikirim.");
+    } finally {
+      setIsResending(false);
     }
   };
 
@@ -65,6 +86,11 @@ export default function RegisterPage() {
         {errorMsg && (
           <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-md">
             {errorMsg}
+          </div>
+        )}
+        {infoMsg && (
+          <div className="p-3 bg-blue-50 border border-blue-200 text-blue-800 text-xs rounded-md" role="status">
+            {infoMsg}
           </div>
         )}
 
@@ -173,6 +199,15 @@ export default function RegisterPage() {
             {isLoading ? "Mendaftarkan Akun..." : "Daftar Sekarang"}
           </button>
         </form>
+
+        <button
+          type="button"
+          onClick={handleResendVerification}
+          disabled={isResending || !email.trim()}
+          className="text-xs font-bold text-[#315E9E] hover:underline cursor-pointer disabled:opacity-50"
+        >
+          {isResending ? "Mengirim ulang..." : "Kirim ulang email verifikasi"}
+        </button>
 
         {/* Footer Link */}
         <div className="text-center text-xs sm:text-sm text-[#6F7580] flex items-center justify-center gap-1.5 pt-2 border-t border-[#ECE5DA]">

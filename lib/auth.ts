@@ -86,7 +86,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   return queryOne<AuthUser>(
     `SELECT id, name, email, university, avatar_url AS "avatarUrl", role
      FROM users
-     WHERE id = $1 AND is_active = TRUE`,
+    WHERE id = $1 AND is_active = TRUE AND email_verified = TRUE`,
     [userId]
   );
 }

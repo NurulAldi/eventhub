@@ -67,7 +67,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Registrasi gagal.");
-    setUser({ ...result, avatarText: result.name.slice(0, 2).toUpperCase() });
   };
 
   const updateProfile = async (data: {

@@ -51,6 +51,18 @@ export const registerSchema = z.object({
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 
+export const resendVerificationSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email({ message: "Format email tidak valid." }),
+});
+
+export const emailVerificationTokenSchema = z.object({
+  token: z.string().regex(/^[a-f0-9]{64}$/, { message: "Tautan verifikasi tidak valid." }),
+});
+
 /**
  * Schema Profil Pengguna: Update
  */

@@ -189,6 +189,9 @@ export async function initSchema(): Promise<void> {
       );
     `);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_token_hash TEXT;`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP WITH TIME ZONE;`);
     await client.query(`ALTER TABLE users ALTER COLUMN university DROP NOT NULL;`);
     await client.query(`UPDATE users SET university = NULL WHERE role = 'admin';`);
     await client.query(`

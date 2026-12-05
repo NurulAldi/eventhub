@@ -7,6 +7,7 @@ import { checkRateLimit, createRateLimitErrorResponse, getClientIp } from "@/lib
 interface LoginRow extends AuthUser {
   password_hash: string;
   isActive: boolean;
+  emailVerified: boolean;
 }
 
 export async function POST(request: NextRequest) {
@@ -32,7 +33,7 @@ export async function POST(request: NextRequest) {
 
     const user = await queryOne<LoginRow>(
       `SELECT id, name, email, university, avatar_url AS "avatarUrl", role, password_hash,
-              is_active AS "isActive"
+              is_active AS "isActive", email_verified AS "emailVerified"
        FROM users
        WHERE email = $1`,
       [email]
@@ -48,6 +49,13 @@ export async function POST(request: NextRequest) {
 
     if (!(await verifyPassword(password, user.password_hash))) {
       return NextResponse.json({ error: "Kata sandi salah." }, { status: 401 });
+    }
+
+    if (!user.emailVerified) {
+      return NextResponse.json(
+        { error: "Email belum diverifikasi. Periksa kotak masuk atau kirim ulang email verifikasi." },
+        { status: 403 }
+      );
     }
 
     await setSession(user.id);

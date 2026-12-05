@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { queryOne } from "@/lib/db";
-import { hashPassword, setSession, type AuthUser } from "@/lib/auth";
+import { hashPassword } from "@/lib/auth";
+import { createEmailVerificationToken, sendVerificationEmail } from "@/lib/email-verification";
 import { registerSchema, formatZodError } from "@/lib/validations";
 import { checkRateLimit, createRateLimitErrorResponse, getClientIp } from "@/lib/rate-limit";
 
@@ -24,25 +25,50 @@ export async function POST(request: NextRequest) {
     }
 
     const { name, email, university, password } = validation.data;
-
-    const existing = await queryOne<{ id: string }>("SELECT id FROM users WHERE email = $1", [email]);
-    if (existing) {
-      return NextResponse.json({ error: "Email tersebut sudah terdaftar." }, { status: 409 });
-    }
-
-    const user = await queryOne<AuthUser>(
-      `INSERT INTO users (name, email, university, password_hash, role)
-       VALUES ($1, $2, $3, $4, 'user')
-       RETURNING id, name, email, university, avatar_url AS "avatarUrl", role`,
-      [name, email, university, await hashPassword(password)]
+    const verification = createEmailVerificationToken();
+    const user = await queryOne<{ id: string }>(
+      `INSERT INTO users (
+         name, email, university, password_hash, role, email_verified,
+         email_verification_token_hash, email_verification_expires_at
+       )
+       VALUES ($1, $2, $3, $4, 'user', FALSE, $5, $6)
+       ON CONFLICT (email) DO UPDATE
+       SET name = EXCLUDED.name,
+           university = EXCLUDED.university,
+           password_hash = EXCLUDED.password_hash,
+           email_verification_token_hash = EXCLUDED.email_verification_token_hash,
+           email_verification_expires_at = EXCLUDED.email_verification_expires_at,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE users.email_verified = FALSE
+       RETURNING id`,
+      [
+        name,
+        email,
+        university,
+        await hashPassword(password),
+        verification.tokenHash,
+        verification.expiresAt,
+      ]
     );
 
     if (!user) {
-      return NextResponse.json({ error: "Akun gagal dibuat." }, { status: 500 });
+      return NextResponse.json({ error: "Email tersebut sudah terdaftar." }, { status: 409 });
     }
 
-    await setSession(user.id);
-    return NextResponse.json(user, { status: 201 });
+    try {
+      await sendVerificationEmail(email, name, verification.token);
+    } catch (error) {
+      console.error("[API_AUTH_REGISTER_EMAIL_ERROR]:", error);
+      return NextResponse.json(
+        { error: "Akun dibuat, tetapi email verifikasi gagal dikirim. Silakan coba kirim ulang." },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json(
+      { message: "Email verifikasi telah dikirim. Verifikasi email sebelum masuk." },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("[API_AUTH_REGISTER_ERROR]:", error);
     return NextResponse.json({ error: "Registrasi gagal diproses." }, { status: 500 });

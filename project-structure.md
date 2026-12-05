@@ -35,7 +35,9 @@ web-eventhub-final/
 │   │   │   ├── login/route.ts
 │   │   │   ├── logout/route.ts
 │   │   │   ├── me/route.ts
-│   │   │   └── register/route.ts
+│   │   │       ├── register/route.ts
+│   │   │       ├── resend-verification/route.ts
+│   │   │       └── verify-email/route.ts
 │   │   ├── events/
 │   │   │   ├── route.ts
 │   │   │   └── [id]/
@@ -61,6 +63,7 @@ web-eventhub-final/
 │   ├── notifikasi/page.tsx
 │   ├── pengajuan-event/page.tsx
 │   ├── profil/page.tsx
+│   ├── verifikasi-email/page.tsx
 │   ├── register/page.tsx
 │   ├── favicon.ico
 │   ├── globals.css
@@ -88,6 +91,7 @@ web-eventhub-final/
 │   ├── api.ts
 │   ├── auth.ts
 │   ├── db.ts
+│   ├── email-verification.ts
 │   ├── event-lifecycle.ts
 │   ├── event-popularity.ts
 │   ├── notifications.ts
@@ -138,6 +142,7 @@ web-eventhub-final/
 
 - `lib/api.ts`: wrapper fetch dari UI ke `/api/*`; jaga kontrak request/response di sini, bukan query database.
 - `lib/auth.ts`: sesi, cookie HTTP-only, verifikasi identitas/role, serta helper otorisasi server.
+- `lib/email-verification.ts`: pembuatan token verifikasi sekali pakai, penyimpanan hash, dan pengiriman email melalui Resend.
 - `lib/db.ts`: konfigurasi PostgreSQL, pool singleton, helper query dan inisialisasi skema idempoten. Skema tabel saat ini didefinisikan di file ini; jangan menambah query bisnis halaman di sini.
 - `lib/services/`: logika bisnis dan akses repository/query untuk event, registrasi, notifikasi, storage, dan wishlist. Pertahankan pemisahan dari HTTP.
 - `lib/validations/`: schema Zod dan kontrak validasi request. Gunakan ulang schema pada Route Handler terkait.
@@ -176,7 +181,7 @@ web-eventhub-final/
 2. `app/api/**/route.ts` membaca request, memvalidasi payload dengan Zod, dan memeriksa autentikasi/otorisasi bila diperlukan.
 3. Route Handler memanggil fungsi di `lib/services/`; service menerapkan aturan bisnis dan mengakses PostgreSQL melalui `lib/db.ts` serta `pg` connection pool.
 4. Hasil DB dipetakan ke tipe/domain aplikasi, dikembalikan sebagai JSON, lalu digunakan UI untuk memperbarui tampilan.
-5. Login membuat cookie sesi HTTP-only bertanda tangan; `AuthContext` memeriksa sesi melalui `/api/auth/me`. `proxy.ts` hanya mengarahkan navigasi dashboard tanpa cookie, sedangkan API harus melakukan otorisasi penuh.
+5. Pendaftaran membuat akun belum terverifikasi dan mengirim tautan email berumur 24 jam. Verifikasi dilakukan melalui `POST /api/auth/verify-email`; login tidak membuat sesi sampai email terverifikasi. Kolom verifikasi baru default `TRUE` agar akun lama tetap aktif. `proxy.ts` hanya mengarahkan navigasi dashboard tanpa cookie, sedangkan API harus melakukan otorisasi penuh.
 6. State autentikasi global berada di React Context. Beberapa helper notifikasi, tiket, submission, dan wishlist juga memakai localStorage untuk state/cache klien; data yang telah memiliki API/DB harus disinkronkan dan server tetap menjadi sumber kebenaran.
 7. Gambar event dikirim ke endpoint upload server, lalu disimpan ke Supabase Storage; kunci service role tidak boleh dikirim ke browser.
 

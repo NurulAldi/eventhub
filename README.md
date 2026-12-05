@@ -40,7 +40,7 @@ Implementasi fitur pada repositori ini dibedakan secara tegas antara antarmuka (
 | **Dashboard Admin (CRUD Event)** | Panel admin: formulir tambah event, modal edit, dan hapus event | Terhubung ke endpoint `POST`, `PATCH`, dan `DELETE` | `INSERT`, `UPDATE`, `DELETE` ke tabel `events` | **Selesai dan terverifikasi** |
 | **Pendaftaran Tiket Event** | Modal konfirmasi tiket dan kode tiket otomatis (`EVT-XXXXXX`) | Belum ada endpoint API pendaftaran | Belum ada tabel registrasi pendaftar | **Sebagian selesai (Simulasi Client)** |
 | **Profil Pengguna** | Tampilan info profil, tab tiket, reminder, dan event tersimpan | Tab event tersimpan mengambil data dari API | Profil dan tiket belum terhubung ke database | **Sebagian selesai** |
-| **Login & Registrasi User** | Formulir login dan pendaftaran akun | Endpoint `/api/auth/login`, `/register`, `/me`, dan `/logout` dengan session cookie HTTP-only | Tabel `users` dengan hash password dan role | **Selesai** |
+| **Login & Registrasi User** | Verifikasi email sebelum login; formulir login dan pendaftaran | Endpoint register, verifikasi, kirim ulang, login, me, dan logout; session cookie HTTP-only hanya setelah verifikasi | Tabel `users` menyimpan status verifikasi dan hash token | **Selesai** |
 | **Proteksi Rute Admin** | Dashboard hanya dapat diakses akun admin | Proxy untuk pengecekan awal serta validasi role pada setiap API mutasi | Role admin/user divalidasi dari database | **Selesai** |
 
 ---
@@ -171,6 +171,13 @@ Buka `.env.local` dan sesuaikan nilai `DATABASE_URL` dengan database Anda. Tamba
 ```env
 AUTH_SECRET="ganti-dengan-secret-acak-minimal-32-karakter"
 ```
+Untuk verifikasi pendaftaran, isi konfigurasi Resend berikut di `.env.local`:
+```env
+RESEND_API_KEY="re_..."
+EMAIL_FROM="EventHub <alamat-terverifikasi@domain-anda>"
+APP_URL="https://domain-aplikasi-anda"
+```
+Untuk pengujian lokal, `EMAIL_FROM="EventHub <onboarding@resend.dev>"` dapat digunakan sesuai ketentuan akun Resend. Jangan mengekspos atau mengomit `RESEND_API_KEY`.
 
 ### Langkah 4: Menyiapkan Database Server
 Pilih salah satu metode berikut:
@@ -195,11 +202,11 @@ Pilih salah satu metode berikut:
   ```
 
 ### Langkah 5: Inisialisasi Skema Tabel (Migration)
-Jalankan skrip inisialisasi untuk membuat tabel `users`, `events`, dan indeksnya:
+Jalankan skrip inisialisasi untuk membuat tabel `users`, `events`, indeks, serta menambahkan kolom status verifikasi email:
 ```bash
 npm run db:init
 ```
-Perintah ini hanya membuat atau memperbarui struktur database; tidak ada data event awal yang dimasukkan.
+Perintah ini aman dijalankan pada database lama: akun yang sudah ada tetap ditandai terverifikasi. Tidak ada data event awal yang dimasukkan.
 
 ### Langkah 6: Membuat Akun Admin Secara Manual
 Registrasi publik selalu membuat role `user`; tidak ada form atau endpoint untuk mendaftarkan admin. Buat hash password terlebih dahulu:
