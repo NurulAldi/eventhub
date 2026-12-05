@@ -31,19 +31,20 @@ Untuk grant manual, admin dapat memberi masa akses sementara atau tanpa kedaluwa
 
 ### B. Masa tampil dan perpanjangan event
 
-Hitung tujuh hari dari waktu event **disetujui/dipublikasikan**, bukan dari waktu pengajuan. Dengan begitu, waktu tunggu moderasi tidak mengurangi masa tampil yang dibeli.
+Hitung masa tampil tujuh hari sejak event **selesai**, bukan sejak diajukan atau dipublikasikan. Waktu selesai ditentukan dari tanggal pelaksanaan dan `duration_days`.
 
 Aturan operasional:
 
-1. Saat event dipublikasikan, simpan `published_at` dan `listing_expires_at = published_at + 7 hari`.
-2. Kirim email pengingat sebelum masa tampil berakhir, misalnya dua hari sebelumnya dan saat tagihan jatuh tempo. Sertakan harga, pilihan perpanjangan 7 hari atau 1 bulan, dan tautan pembayaran.
-3. Jika masa tampil berakhir tanpa pembayaran, sembunyikan event dari daftar publik.
-4. Berikan masa tenggang yang eksplisit, disarankan 24 jam. Jika belum dibayar setelah masa tenggang, hapus event dari tabel `events`.
-5. Pertahankan catatan pesanan/pembayaran setelah event dihapus. Event berstatus `completed` atau `cancelled` tidak perlu ditagih untuk perpanjangan.
+1. Simpan `listing_expires_at = waktu_event_selesai + 7 hari`. `published_at` tetap dapat dicatat untuk audit, tetapi tidak menjadi awal hitungan masa tampil.
+2. Kirim pengingat pembayaran/perpanjangan sebelum masa tampil berakhir. Sertakan harga, pilihan perpanjangan, dan tautan pembayaran.
+3. Setelah tujuh hari masa tampil berakhir, masukkan event ke masa arsip selama satu hari. Selama masa ini, event tidak ditampilkan kepada pengguna lain, tetapi pemosting tetap dapat melihatnya.
+4. Pemosting dapat membayar perpanjangan selama masa arsip. Jika pembayaran terkonfirmasi sebelum masa arsip berakhir, batalkan penghapusan dan tampilkan kembali event selama masa perpanjangan yang dibayar. Status event tetap selesai dan pendaftaran tidak dibuka kembali.
+5. Simpan `archive_expires_at = listing_expires_at + 1 hari`. Jika belum ada pembayaran terkonfirmasi ketika waktu itu tercapai, hapus event dari tabel `events`.
+6. Pertahankan riwayat order dan pembayaran setelah event dihapus. Event yang dibatalkan tidak memenuhi syarat untuk perpanjangan.
 
-Tentukan secara eksplisit apakah “1 bulan” berarti bulan kalender atau 30 hari. Rekomendasi: bulan kalender. Perpanjangan saat masa tampil masih aktif dihitung dari tanggal kedaluwarsa saat ini; perpanjangan setelah kedaluwarsa dihitung dari waktu pembayaran sukses.
+Tentukan secara eksplisit apakah “1 bulan” berarti bulan kalender atau 30 hari. Rekomendasi: bulan kalender. Perpanjangan yang dibayar selama masa tampil masih aktif dihitung dari waktu kedaluwarsa saat ini; pembayaran saat masa arsip menghindari penghapusan dan memulai masa perpanjangan dari waktu pembayaran sukses.
 
-`listing_expires_at` adalah masa tampil di website, bukan tanggal pelaksanaan event. Jangan mengubah `date` atau `duration_days` untuk memperpanjang listing, karena sistem saat ini memakai tanggal tersebut untuk menentukan status `completed`.
+`listing_expires_at` adalah batas akhir masa tampil awal di website, bukan tanggal pelaksanaan event. `archive_expires_at` adalah batas akhir masa arsip satu hari. Jangan mengubah `date` atau `duration_days` untuk memperpanjang listing, karena sistem saat ini memakai tanggal tersebut untuk menentukan status `completed`.
 
 ### C. Pin event
 
@@ -86,8 +87,9 @@ Akses efektif harus memeriksa `is_verified = TRUE` dan `verified_until IS NULL O
 
 - `published_at TIMESTAMPTZ`
 - `listing_expires_at TIMESTAMPTZ`
+- `archive_expires_at TIMESTAMPTZ`
 
-Isi kedua kolom saat event berubah menjadi status terbit/aktif. Buat indeks untuk pencarian event yang masa tampilnya akan atau sudah habis.
+Hitung `listing_expires_at` dari waktu event selesai ditambah tujuh hari, lalu `archive_expires_at` dari `listing_expires_at` ditambah satu hari. Buat indeks untuk pencarian event yang masa tampil atau masa arsipnya akan/sudah berakhir. Selama rentang `listing_expires_at` hingga `archive_expires_at`, sembunyikan event dari pengguna lain tetapi izinkan pemosting melihatnya.
 
 ### Tabel pembayaran dan promosi
 
@@ -107,7 +109,7 @@ Buat tabel promosi pin dengan `event_id`, `starts_at`, `ends_at`, dan referensi 
 3. Endpoint webhook memverifikasi tanda tangan/provider, memastikan order yang sesuai, lalu mengubah status secara transaksional.
 4. Hanya pembayaran valid berstatus sukses yang mengaktifkan akses posting, memperpanjang masa tampil, atau mengaktifkan pin.
 5. Webhook diproses idempoten: pengiriman ulang tidak boleh menggandakan manfaat.
-6. Scheduler server memeriksa masa tampil, mengirim email pengingat, menyembunyikan event kedaluwarsa, dan menghapus event setelah masa tenggang.
+6. Scheduler server memeriksa masa tampil, mengirim email pengingat, mengarsipkan event setelah masa tampil berakhir (tersembunyi dari pengguna lain, tetap terlihat oleh pemosting), lalu menghapusnya setelah satu hari masa arsip jika pembayaran perpanjangan belum terkonfirmasi.
 7. Catat pengiriman email dan hasil pemrosesan job agar kegagalan bisa di-retry tanpa mengirim email atau menghapus data berulang kali.
 
 Jangan menjadikan request `GET /api/events` sebagai mekanisme utama untuk mengirim email, menagih, atau menghapus event. Scheduler perlu berjalan meskipun tidak ada pengunjung. Pilih layanan scheduler dan email setelah platform deployment diketahui; repository saat ini belum menunjukkan integrasi untuk keduanya.
@@ -117,7 +119,7 @@ Jangan menjadikan request `GET /api/events` sebagai mekanisme utama untuk mengir
 1. **Skema:** perluas `initSchema()` atau tambahkan migration yang aman dan dapat diulang. Tentukan nilai awal bagi event lama agar tidak langsung dianggap kedaluwarsa.
 2. **Autentikasi:** sertakan status akses efektif pada `/api/auth/me` dan konteks autentikasi frontend.
 3. **Proteksi pengajuan:** blokir pengajuan user tanpa akses aktif pada `POST /api/events`. Status pengajuan ditentukan server sebagai `pending_review`; jangan menerima status/pin/flag berbayar dari payload user.
-4. **Service event:** terapkan `published_at` dan `listing_expires_at` ketika admin menerbitkan event. Terapkan pengurutan pin di query `getAllEvents()` agar semua halaman mendapatkan hasil yang konsisten.
+4. **Service event:** catat `published_at` untuk audit dan hitung `listing_expires_at` dari waktu event selesai ditambah tujuh hari; hitung `archive_expires_at` satu hari setelahnya. Terapkan visibilitas arsip khusus pemosting dan pengurutan pin di query `getAllEvents()` agar semua halaman mendapatkan hasil yang konsisten.
 5. **UI:** sediakan pilihan paket dan status akses di halaman pengajuan/profil; sediakan pembelian pin/perpanjangan di pengelolaan event; tampilkan status serta masa berlaku grant di dashboard admin.
 6. **Pembayaran:** tambahkan order dan webhook provider. Gunakan nominal dari konfigurasi server/database, bukan nominal yang dikirim browser.
 7. **Email dan scheduler:** tambahkan provider email, template pengingat, job berkala, retry, serta pencatatan hasil.
@@ -125,7 +127,7 @@ Jangan menjadikan request `GET /api/events` sebagai mekanisme utama untuk mengir
 
 ## 7. Tahapan rollout
 
-1. Tetapkan arti “verified” (verified artinya user dapat melakukan posting event, jika tidak verified maka user tidak dapat melakukannya, hanya bisa melihat event dan mendaftar event yang ada saja), durasi kalender (secara default event akan dihapus ketika melewati 7 hari setelah selesai jika tidak diperpanjang, dan user hanya bisa memosting event dalam rentang waktu 1 bulan ke depan), masa tenggang (untuk masa tenggang event yang telah selesai yang telah lewat 7 hari adalah 1 hari dan selama itu event tidak muncul atau ditangguhkan. Untuk akun non-verified tidak ada masa tenggang pembayaran, sedangkan untuk masa tenggang pembayaran. Untuk masa tenggang pembayaran adalah 1 jam ketika ingin melakukan pembayaran), kebijakan event selesai (event selesai ketika waktu pelaksaan event sudah lewat), dan batas slot pin (3 pin untuk tiap kategori dan 3 slot untuk "Feature event" yang ditampilkan paling pertama di halaman beranda dan berlaku di "Semua kategori" pada halaman Jelajahi Event).
+1. Tetapkan arti “verified” sebagai akses untuk mengajukan event; tanpa akses aktif, user hanya dapat melihat dan mendaftar event yang tersedia. Event dapat dijadwalkan maksimal satu bulan ke depan. Waktu selesai ditentukan dari tanggal pelaksanaan dan `duration_days`; event tampil selama tujuh hari setelah selesai, lalu masuk masa arsip satu hari (tidak terlihat oleh pengguna lain, hanya pemosting yang dapat melihat). Pembayaran perpanjangan yang terkonfirmasi selama masa arsip membatalkan penghapusan; jika belum dibayar setelah satu hari, event dihapus. Order pembayaran kedaluwarsa setelah satu jam. Tetapkan juga batas tiga pin per kategori dan tiga slot Featured global yang tampil lebih dahulu di beranda dan filter “Semua kategori” di Jelajahi Event.
 2. Buat migration/skema serta dukungan grant manual admin.
 3. Terapkan pemeriksaan akses server-side dan uji seluruh jalur pengajuan.
 4. Integrasikan pembayaran akses posting dan webhook; mulai dengan sandbox.
@@ -139,14 +141,14 @@ Jangan menjadikan request `GET /api/events` sebagai mekanisme utama untuk mengir
 - User dengan akses aktif dapat mengajukan event, tetapi event tetap menunggu review admin.
 - Pembayaran bulanan/tahunan memberi tanggal kedaluwarsa yang benar; pembelian sebelum kedaluwarsa menambahkan masa dari tanggal kedaluwarsa sebelumnya.
 - Pembayaran gagal, webhook tidak valid, dan webhook duplikat tidak memberikan manfaat atau menggandakan masa akses.
-- Hitung tujuh hari dimulai saat publikasi; event yang menunggu review tidak kehilangan masa tampil.
+- Hitung tujuh hari sejak event selesai berdasarkan tanggal pelaksanaan dan `duration_days`, bukan sejak publikasi.
 - Email pengingat dikirim pada waktu yang ditetapkan, dan kegagalan email dapat di-retry.
-- Event yang kedaluwarsa disembunyikan, lalu dihapus setelah masa tenggang hanya jika tidak diperpanjang.
-- Event `completed`/`cancelled` tidak mendapat tagihan perpanjangan.
+- Selama satu hari masa arsip, event tersembunyi dari pengguna lain dan tetap dapat dilihat pemosting; pembayaran perpanjangan yang terkonfirmasi membatalkan penghapusan.
+- Hapus event jika pembayaran perpanjangan belum terkonfirmasi pada akhir masa arsip; event yang dibatalkan tidak memenuhi syarat perpanjangan.
 - Pin hanya aktif setelah pembayaran sukses, berakhir tepat waktu, dan tampil di atas event non-pin pada seluruh daftar yang relevan.
 - Penghapusan event tidak menghapus riwayat order/pembayaran.
 - Job scheduler aman dijalankan berulang kali tanpa efek ganda.
 
 ## Rekomendasi MVP
 
-Mulai dari akses posting, grant manual, dan satu produk pin. Tambahkan perpanjangan listing setelah payment gateway, email, scheduler, dan pencatatan audit dapat diandalkan. Fitur penghapusan otomatis memiliki risiko kehilangan data paling tinggi, jadi uji di staging dan pastikan masa tenggang serta pencatatan pembayaran sudah berfungsi sebelum mengaktifkannya di produksi.
+Mulai dari akses posting, grant manual, dan satu produk pin. Tambahkan perpanjangan listing setelah payment gateway, email, scheduler, dan pencatatan audit dapat diandalkan. Penghapusan otomatis memiliki risiko kehilangan data; uji di staging, pastikan masa arsip dan pencatatan pembayaran berfungsi, serta tangani relasi pendaftaran sebelum mengaktifkannya di produksi.

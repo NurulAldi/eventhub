@@ -46,10 +46,10 @@ README proyek mencantumkan konfigurasi Resend untuk email verifikasi. Dengan dem
 
 ### 1. Kunci aturan produk dan batas waktu
 
-- Konfirmasi aturan akses, rentang satu bulan, masa tampil, masa tenggang, dan kelayakan perpanjangan selama masa tenggang.
-- Definisikan batas waktu dengan timestamp yang tegas dan zona waktu yang konsisten, khususnya untuk tanggal event yang saat ini disimpan dalam bentuk string.
-- Tentukan perlakuan akun dan event lama saat fitur diluncurkan agar akun yang sudah ada tidak kehilangan akses secara tak terduga.
-- Pilih payment gateway, platform deployment, dan scheduler sebelum merancang integrasi eksternal.
+- Konfirmasi aturan akses (hanya akun dengan akses posting aktif yang boleh mengajukan event. Kalau aksesnya habis, tidak ada masa tenggang untuk mengajukan event baru. Ini berbeda dari batas waktu order pembayaran, yang berlaku 1 jam.), rentang satu bulan (contohnya, kalau hari ini 5 mei maka user yang punya akses posting mulai hari ini hanya boleh mengajukan event sampai sekitar 5 juni), masa tampil (event tetap tampil selama 7 hari setelah event selesai), masa tenggang (setelah melewati batas waktu 7 hari, event akan disembunyikan dari user lain dan hanya bisa dilihat oleh user pemosting selama 1 hari untuk menunggu user pemosting membayar, jika tidak juga diperpanjang dalam waktu 1 hari tersebut, maka hapus eventnya), dan kelayakan perpanjangan selama masa tenggang (boleh, tetapi pembayaran tidak mengubah event yang sudah selesai menjadi aktif lagi atau membuka kembali pendaftaran, dan event muncul lagi di daftar).
+- Definisikan batas waktu dengan timestamp yang tegas dan zona waktu yang konsisten, khususnya untuk tanggal event yang saat ini disimpan dalam bentuk string (untuk zona waktu ada 3, yaitu WIB (Waktu indonesia barat), WITA (Waktu indonesia Tengah), WIT (Waktu indonesia Timur)).
+- Tentukan perlakuan akun dan event lama saat fitur diluncurkan agar akun yang sudah ada tidak kehilangan akses secara tak terduga (hapus semua event lama secara menyeluruh, untuk akun lama anggap semua akun masih belum diverifikasi emailnya, hapus juga, jika mereka memiliki event maka hapus saja (kecuali admin tentunya, karena itu akun khusus untuk mengelola website) dan akun yang sudah verifikasi email, tetapkan sebagai akun yang belum verified untuk posting event).
+- Pilih payment gateway, platform deployment (Website sudah di-deploy di Vercel), dan scheduler sebelum merancang integrasi eksternal.
 
 **Hasil yang diharapkan:** aturan produk yang tidak ambigu dan keputusan operasional untuk migration, pembayaran, email, serta job terjadwal.
 
