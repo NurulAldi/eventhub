@@ -88,6 +88,10 @@ export async function registerUserForEvent(
 
     const event = mapRowToEvent(eventRow);
 
+    if (event.eventType === "information") {
+      throw new RegistrationError("Informasi ini tidak menyediakan pendaftaran.", 400);
+    }
+
     // 3. Validasi status event
     if (event.status !== "active") {
       throw new RegistrationError(

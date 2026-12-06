@@ -212,6 +212,7 @@ export async function initSchema(): Promise<void> {
     await client.query(`
       CREATE TABLE IF NOT EXISTS events (
         id VARCHAR(64) PRIMARY KEY,
+        event_type VARCHAR(24) NOT NULL DEFAULT 'event' CHECK (event_type IN ('event', 'information')),
         title VARCHAR(255) NOT NULL,
         description TEXT NOT NULL,
         description_blocks JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -248,6 +249,7 @@ export async function initSchema(): Promise<void> {
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    await client.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS event_type VARCHAR(24) NOT NULL DEFAULT 'event' CHECK (event_type IN ('event', 'information'));`);
     await client.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS organizer_type VARCHAR(64);`);
     await client.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS institution VARCHAR(255);`);
     await client.query(`ALTER TABLE events ADD COLUMN IF NOT EXISTS duration_days INTEGER NOT NULL DEFAULT 1;`);

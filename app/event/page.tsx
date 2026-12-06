@@ -84,7 +84,7 @@ function EventListContent() {
   const [currentPage, setCurrentPage] = useState(1);
   const eventsPerPage = 8;
 
-  const categories = ["Semua Kategori", "Lomba", "Seminar", "Beasiswa", "Workshop", "Organisasi", "Technopreneurship", "Kegiatan Kampus"];
+  const categories = ["Semua Kategori", "Lomba", "Seminar", "Beasiswa", "Workshop", "Organisasi", "Technopreneurship"];
   const eventTypes = ["Semua Jenis", "Online", "Offline", "Hybrid"];
   const eventStatuses = ["Semua Status", "Terverifikasi", "Berlangsung"];
 
@@ -118,6 +118,7 @@ function EventListContent() {
 
           if (appliedTypes.length > 0) {
             openEvents = openEvents.filter((event) =>
+              event.eventType !== "information" &&
               appliedTypes.some((type) => event.eventMode?.toLowerCase() === type.toLowerCase())
             );
           }
@@ -413,6 +414,11 @@ function EventListContent() {
                               <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200">
                                 {evt.category}
                               </span>
+                              {evt.eventType === "information" && (
+                                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
+                                  Informasi
+                                </span>
+                              )}
                             </div>
 
                             <Link href={`/event/${evt.id}`}>

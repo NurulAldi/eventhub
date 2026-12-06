@@ -35,7 +35,7 @@ Implementasi fitur pada repositori ini dibedakan secara tegas antara antarmuka (
 | **Beranda (Home)** | Menampilkan pencarian, event terpopuler, terbaru, dan kategori dinamis | Terhubung via `apiGetEvents()` | `SELECT` dari tabel `events` | **Selesai dan terverifikasi** |
 | **Eksplorasi Event** | Grid event, filter kategori, harga (gratis/berbayar), lokasi, dan sorting | Terhubung dengan filter query parameters | Query dinamis dengan klausa `WHERE` & `ORDER BY` | **Selesai dan terverifikasi** |
 | **Pencarian Event** | Form pencarian live di Beranda dan Halaman Event | Terhubung via parameter `search` | Case-insensitive pattern matching (`ILIKE`) | **Selesai dan terverifikasi** |
-| **Detail Event** | Menampilkan deskripsi lengkap, persyaratan (JSONB), kuota, dan kontak | Terhubung via `apiGetEventById()` | `SELECT WHERE id = $1` | **Selesai dan terverifikasi** |
+| **Detail Event/Informasi** | Menampilkan detail kegiatan; tipe informasi tidak menampilkan pendaftaran, biaya, atau kuota | Terhubung via `apiGetEventById()` | `SELECT WHERE id = $1`; tipe posting disimpan pada event | **Selesai dan terverifikasi** |
 | **Kalender Event** | Grid kalender bulanan dengan dot indicator dan panel event harian | Terhubung via `apiGetEvents()` | Pemetaan tanggal event ke tanggal kalender | **Selesai dan terverifikasi** |
 | **Dashboard Admin (CRUD Event)** | Panel admin: formulir tambah event, modal edit, dan hapus event | Terhubung ke endpoint `POST`, `PATCH`, dan `DELETE` | `INSERT`, `UPDATE`, `DELETE` ke tabel `events` | **Selesai dan terverifikasi** |
 | **Pendaftaran Tiket Event** | Modal konfirmasi tiket dan kode tiket otomatis (`EVT-XXXXXX`) | Belum ada endpoint API pendaftaran | Belum ada tabel registrasi pendaftar | **Sebagian selesai (Simulasi Client)** |
@@ -287,9 +287,11 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
 
 ### 2. `POST /api/events`
 * **Fungsi:** Membuat data event baru di database.
+* **Tipe posting:** `eventType` menerima `event` atau `information` (default `event`). Keduanya memakai kategori yang sama. Jenis `information` tidak menyimpan biaya, kuota, deadline, atau link pendaftaran.
 * **Request Body (JSON):**
   ```json
   {
+    "eventType": "event",
     "title": "Pelatihan Desain UI/UX 2026",
     "description": "Pelatihan dasar pengenalan Figma untuk antarmuka digital.",
     "date": "2026-11-20",
@@ -352,6 +354,7 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
 ```sql
 CREATE TABLE IF NOT EXISTS events (
   id VARCHAR(64) PRIMARY KEY,
+  event_type VARCHAR(24) NOT NULL DEFAULT 'event' CHECK (event_type IN ('event', 'information')),
   title VARCHAR(255) NOT NULL,
   description TEXT NOT NULL,
   date VARCHAR(64) NOT NULL,

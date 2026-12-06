@@ -19,6 +19,7 @@ export interface EventFilters {
 
 export interface CreateEventDTO {
   id?: string;
+  eventType?: "event" | "information";
   title: string;
   description: string;
   descriptionBlocks?: DescriptionBlock[];
@@ -54,6 +55,7 @@ export interface CreateEventDTO {
 
 export interface DatabaseEventRow {
   id: string;
+  event_type?: "event" | "information" | null;
   title: string;
   description: string;
   description_blocks: unknown;
@@ -121,6 +123,7 @@ export function mapRowToEvent(row: DatabaseEventRow): Event {
 
   return {
     id: String(row.id),
+    eventType: row.event_type || "event",
     title: row.title,
     description: row.description,
     descriptionBlocks: parsedDescriptionBlocks,
@@ -196,8 +199,9 @@ export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = fal
     }
   }
 
+  const isInformation = data.eventType === "information";
   const effectiveEventMode = data.eventMode !== undefined ? data.eventMode : undefined;
-  if (!isUpdate || data.location !== undefined || (effectiveEventMode !== undefined && effectiveEventMode !== "online")) {
+  if (!isInformation && (!isUpdate || data.location !== undefined || (effectiveEventMode !== undefined && effectiveEventMode !== "online"))) {
     const isOnline = data.eventMode === "online";
     if (!isOnline) {
       if (data.location !== undefined && (!data.location || !data.location.trim())) {
@@ -267,7 +271,7 @@ export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = fal
     errors.push("Deadline pendaftaran harus sebelum tanggal pelaksanaan.");
   }
 
-  if (data.time !== undefined) {
+  if (!isInformation && data.time !== undefined) {
     const timeRange = parseTimeRange(data.time);
     if (!timeRange) {
       errors.push("Waktu event harus menggunakan format HH:mm - HH:mm.");
@@ -356,16 +360,16 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
 
   // Filter Harga
   if (filters.price === "gratis") {
-    conditions.push(`price = 0`);
+    conditions.push(`event_type = 'event' AND price = 0`);
   } else if (filters.price === "berbayar") {
-    conditions.push(`price > 0`);
+    conditions.push(`event_type = 'event' AND price > 0`);
   }
 
   // Filter Lokasi (online vs offline)
   if (filters.location === "online") {
-    conditions.push(`event_mode = 'online'`);
+    conditions.push(`event_type = 'event' AND event_mode = 'online'`);
   } else if (filters.location === "offline") {
-    conditions.push(`event_mode = 'offline'`);
+    conditions.push(`event_type = 'event' AND event_mode = 'offline'`);
   }
 
   // Filter Status
@@ -376,7 +380,8 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
 
   // Clause WHERE
   const publicStatusClause = "status IN ('active', 'published', 'completed', 'cancelled')";
-  const deadlineStatusClause = `status IN ('active', 'published')
+  const deadlineStatusClause = `event_type = 'event'
+    AND status IN ('active', 'published')
     AND (
       CASE
         WHEN registration_deadline IS NULL THEN TRUE
@@ -411,7 +416,7 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
       date ASC,
       created_at DESC`;
   } else if (filters.sortBy === "harga-rendah") {
-    orderClause = `ORDER BY ${openStatusFirst}, price ASC, date DESC`;
+    orderClause = `ORDER BY CASE WHEN event_type = 'information' THEN 1 ELSE 0 END ASC, ${openStatusFirst}, price ASC, date DESC`;
   } else if (filters.sortBy === "terbaru") {
     orderClause = `ORDER BY ${openStatusFirst}, COALESCE(activated_at, updated_at, created_at) DESC NULLS LAST, date DESC`;
   }
@@ -439,7 +444,28 @@ export async function getEventById(id: string): Promise<Event | null> {
  * Membuat event baru di database
  */
 export async function createEvent(data: CreateEventDTO, createdBy?: string): Promise<Event> {
-  const validation = validateEventInput(data, false);
+  const eventData = data.eventType === "information"
+    ? {
+        ...data,
+        time: "",
+        location: "Informasi umum",
+        latitude: undefined,
+        longitude: undefined,
+        eventMode: "offline" as const,
+        price: 0,
+        quota: 0,
+        registeredCount: 0,
+        registrationDeadline: undefined,
+        registrationUrl: undefined,
+        requirements: [],
+        contactPic: undefined,
+        purpose: undefined,
+        targetParticipants: undefined,
+        speakers: undefined,
+        facilities: undefined,
+      }
+    : data;
+  const validation = validateEventInput(eventData, false);
   if (!validation.valid) {
     throw new Error(validation.errors.join(", "));
   }
@@ -451,15 +477,15 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
     INSERT INTO events (
       id, title, description, description_blocks, date, duration_days, time, location,
       latitude, longitude, event_mode,
-      category, image, price, organizer, quota,
+      category, image, price, organizer, quota, event_type,
       registered_count, status, requirements, contact_pic, is_popular,
       organizer_type, institution, organizer_contact, registration_deadline, registration_url,
       purpose, target_participants, speakers, facilities, rejection_reason, created_by
     ) VALUES (
       $1, $2, $3, $4::jsonb, $5, $6, $7, $8,
-      $9, $10, $11, $12, $13, $14, $15,
-      $16, $17, $18, $19::jsonb, $20,
-      $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32
+      $9, $10, $11, $12, $13, $14, $15, $16,
+      $17, $18, $19, $20::jsonb, $21, $22,
+      $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33
     )
     RETURNING *;
   `;
@@ -471,30 +497,31 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
     JSON.stringify(data.descriptionBlocks || []),
     data.date.trim(),
     data.durationDays !== undefined ? Math.max(1, Math.floor(Number(data.durationDays))) : 1,
-    data.time ? data.time.trim() : null,
-    (data.location || (data.eventMode === "online" ? "Online" : "")).trim(),
-    data.latitude ?? null,
-    data.longitude ?? null,
-    data.eventMode || "offline",
+    eventData.time ? eventData.time.trim() : null,
+    (eventData.location || (eventData.eventMode === "online" ? "Online" : "")).trim(),
+    eventData.latitude ?? null,
+    eventData.longitude ?? null,
+    eventData.eventMode || "offline",
     data.category.trim(),
     data.image ? data.image.trim() : defaultImage,
-    Number(data.price) || 0,
+    Number(eventData.price) || 0,
     data.organizer.trim(),
-    data.quota !== undefined ? Number(data.quota) : 100,
-    data.registeredCount !== undefined ? Number(data.registeredCount) : 0,
+    eventData.quota !== undefined ? Number(eventData.quota) : 100,
+    eventData.eventType || "event",
+    eventData.registeredCount !== undefined ? Number(eventData.registeredCount) : 0,
     data.status || "pending_review",
-    JSON.stringify(data.requirements || []),
-    data.contactPic || null,
+    JSON.stringify(eventData.requirements || []),
+    eventData.contactPic || null,
     Boolean(data.isPopular),
     data.organizerType || null,
     data.institution || null,
     data.organizerContact || null,
-    data.registrationDeadline || null,
-    data.registrationUrl || null,
-    data.purpose || null,
-    data.targetParticipants || null,
-    data.speakers || null,
-    data.facilities ? JSON.stringify(data.facilities) : null,
+    eventData.registrationDeadline || null,
+    eventData.registrationUrl || null,
+    eventData.purpose || null,
+    eventData.targetParticipants || null,
+    eventData.speakers || null,
+    eventData.facilities ? JSON.stringify(eventData.facilities) : null,
     data.rejectionReason || null,
     createdBy || null,
   ];
@@ -510,19 +537,47 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
 /**
  * Memperbarui data event yang sudah ada
  */
-export async function updateEvent(id: string, data: Partial<CreateEventDTO>): Promise<Event | null> {
+export async function updateEvent(
+  id: string,
+  data: Partial<CreateEventDTO>,
+  options: { allowRejected?: boolean } = {}
+): Promise<Event | null> {
   if (!id) throw new Error("ID event diperlukan untuk pembaruan.");
 
   const existing = await getEventById(id);
   if (!existing) return null;
-  if (existing.status === "rejected") {
+  if (existing.status === "rejected" && !options.allowRejected) {
     throw new Error("Pengajuan event yang ditolak tidak dapat diedit.");
   }
 
+  const isInformation = (data.eventType ?? existing.eventType ?? "event") === "information";
+  const isConvertingToInformation = data.eventType === "information" && existing.eventType !== "information";
+  const eventData = isInformation && isConvertingToInformation
+    ? {
+        ...data,
+        eventType: "information" as const,
+        time: "",
+        location: "Informasi umum",
+        eventMode: "offline" as const,
+        price: 0,
+        quota: 0,
+        registrationDeadline: "",
+        registrationUrl: "",
+        requirements: [],
+        contactPic: "",
+        purpose: "",
+        targetParticipants: "",
+        speakers: "",
+        facilities: [],
+      }
+    : data;
   const mergedSchedule = {
-    date: data.date ?? existing.date,
-    registrationDeadline: data.registrationDeadline ?? existing.registrationDeadline,
-    time: data.time ?? existing.time,
+    eventType: eventData.eventType ?? existing.eventType ?? "event",
+    date: eventData.date ?? existing.date,
+    registrationDeadline: isInformation
+      ? undefined
+      : eventData.registrationDeadline ?? existing.registrationDeadline,
+    time: eventData.time ?? existing.time,
   };
   const scheduleValidation = validateEventInput(mergedSchedule, true);
   if (!scheduleValidation.valid) {
@@ -531,7 +586,8 @@ export async function updateEvent(id: string, data: Partial<CreateEventDTO>): Pr
 
   const mergedData: Partial<CreateEventDTO> = {
     ...existing,
-    ...data,
+    ...eventData,
+    ...(isInformation ? { registrationDeadline: undefined } : {}),
   };
   const validation = validateEventInput(mergedData, true);
   if (!validation.valid) {
@@ -542,107 +598,112 @@ export async function updateEvent(id: string, data: Partial<CreateEventDTO>): Pr
   const params: unknown[] = [];
   let paramIndex = 1;
 
-  if (data.title !== undefined) {
+  if (eventData.eventType !== undefined) {
+    updates.push(`event_type = $${paramIndex++}`);
+    params.push(eventData.eventType);
+  }
+
+  if (eventData.title !== undefined) {
     updates.push(`title = $${paramIndex++}`);
-    params.push(data.title.trim());
+    params.push(eventData.title.trim());
   }
 
-  if (data.description !== undefined) {
+  if (eventData.description !== undefined) {
     updates.push(`description = $${paramIndex++}`);
-    params.push(data.description.trim());
+    params.push(eventData.description.trim());
   }
 
-  if (data.date !== undefined) {
+  if (eventData.date !== undefined) {
     updates.push(`date = $${paramIndex++}`);
-    params.push(data.date.trim());
+    params.push(eventData.date.trim());
   }
 
-  if (data.durationDays !== undefined) {
+  if (eventData.durationDays !== undefined) {
     updates.push(`duration_days = $${paramIndex++}`);
-    params.push(Math.max(1, Math.floor(Number(data.durationDays))));
+    params.push(Math.max(1, Math.floor(Number(eventData.durationDays))));
   }
 
-  if (data.time !== undefined) {
+  if (eventData.time !== undefined) {
     updates.push(`time = $${paramIndex++}`);
-    params.push(data.time ? data.time.trim() : null);
+    params.push(eventData.time ? eventData.time.trim() : null);
   }
 
-  if (data.location !== undefined) {
+  if (eventData.location !== undefined) {
     updates.push(`location = $${paramIndex++}`);
-    params.push(data.location.trim());
+    params.push(eventData.location.trim());
   }
 
-  if (data.eventMode !== undefined) {
+  if (eventData.eventMode !== undefined) {
     updates.push(`event_mode = $${paramIndex++}`);
-    params.push(data.eventMode);
+    params.push(eventData.eventMode);
   }
 
-  if (data.latitude !== undefined) {
+  if (eventData.latitude !== undefined) {
     updates.push(`latitude = $${paramIndex++}`);
-    params.push(data.latitude);
+    params.push(eventData.latitude);
   }
 
-  if (data.longitude !== undefined) {
+  if (eventData.longitude !== undefined) {
     updates.push(`longitude = $${paramIndex++}`);
-    params.push(data.longitude);
+    params.push(eventData.longitude);
   }
 
-  if (data.category !== undefined) {
+  if (eventData.category !== undefined) {
     updates.push(`category = $${paramIndex++}`);
-    params.push(data.category.trim());
+    params.push(eventData.category.trim());
   }
 
-  if (data.image !== undefined) {
+  if (eventData.image !== undefined) {
     updates.push(`image = $${paramIndex++}`);
-    params.push(data.image.trim());
+    params.push(eventData.image.trim());
   }
 
-  if (data.price !== undefined) {
+  if (eventData.price !== undefined) {
     updates.push(`price = $${paramIndex++}`);
-    params.push(Number(data.price));
+    params.push(Number(eventData.price));
   }
 
-  if (data.organizer !== undefined) {
+  if (eventData.organizer !== undefined) {
     updates.push(`organizer = $${paramIndex++}`);
-    params.push(data.organizer.trim());
+    params.push(eventData.organizer.trim());
   }
 
-  if (data.quota !== undefined) {
+  if (eventData.quota !== undefined) {
     updates.push(`quota = $${paramIndex++}`);
-    params.push(Number(data.quota));
+    params.push(Number(eventData.quota));
   }
 
-  if (data.registeredCount !== undefined) {
+  if (eventData.registeredCount !== undefined) {
     updates.push(`registered_count = $${paramIndex++}`);
-    params.push(Number(data.registeredCount));
+    params.push(Number(eventData.registeredCount));
   }
 
-  if (data.status !== undefined) {
+  if (eventData.status !== undefined) {
     updates.push(`status = $${paramIndex++}`);
-    params.push(data.status);
-    if (data.status === "active" && existing.status !== "active") {
+    params.push(eventData.status);
+    if (eventData.status === "active" && existing.status !== "active") {
       updates.push(`activated_at = CURRENT_TIMESTAMP`);
     }
   }
 
-  if (data.requirements !== undefined) {
+  if (eventData.requirements !== undefined) {
     updates.push(`requirements = $${paramIndex++}::jsonb`);
-    params.push(JSON.stringify(data.requirements));
+    params.push(JSON.stringify(eventData.requirements));
   }
 
-  if (data.descriptionBlocks !== undefined) {
+  if (eventData.descriptionBlocks !== undefined) {
     updates.push(`description_blocks = $${paramIndex++}::jsonb`);
-    params.push(JSON.stringify(data.descriptionBlocks));
+    params.push(JSON.stringify(eventData.descriptionBlocks));
   }
 
-  if (data.contactPic !== undefined) {
+  if (eventData.contactPic !== undefined) {
     updates.push(`contact_pic = $${paramIndex++}`);
-    params.push(data.contactPic ? data.contactPic.trim() : null);
+    params.push(eventData.contactPic ? eventData.contactPic.trim() : null);
   }
 
-  if (data.isPopular !== undefined) {
+  if (eventData.isPopular !== undefined) {
     updates.push(`is_popular = $${paramIndex++}`);
-    params.push(Boolean(data.isPopular));
+    params.push(Boolean(eventData.isPopular));
   }
 
   const optionalFields: Array<[keyof CreateEventDTO, string]> = [
@@ -657,16 +718,16 @@ export async function updateEvent(id: string, data: Partial<CreateEventDTO>): Pr
     ["rejectionReason", "rejection_reason"],
   ];
   for (const [field, column] of optionalFields) {
-    if (data[field] !== undefined) {
+    if (eventData[field] !== undefined) {
       updates.push(`${column} = $${paramIndex++}`);
-      params.push(data[field] || null);
+      params.push(eventData[field] || null);
     }
   }
 
   // Kolom facilities bertipe TEXT dan menyimpan daftar sebagai string JSON,
   // sama seperti saat createEvent.
-  if (data.facilities !== undefined) {
-    const facilities = Array.isArray(data.facilities) ? data.facilities : [];
+  if (eventData.facilities !== undefined) {
+    const facilities = Array.isArray(eventData.facilities) ? eventData.facilities : [];
     updates.push(`facilities = $${paramIndex++}`);
     params.push(facilities.length ? JSON.stringify(facilities) : null);
   }

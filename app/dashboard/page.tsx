@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiGetEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
-import { Event } from "@/types";
+import { Event, EventStatus } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 
 export default function AdminDashboardPage() {
@@ -22,6 +22,7 @@ export default function AdminDashboardPage() {
 
   const [viewDetailEvent, setViewDetailEvent] = useState<Event | null>(null);
   const [revisionNote, setRevisionNote] = useState<{ event: Event; note: string } | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
   const loadAdminData = () => {
     Promise.all([apiGetEvents({ status: "Semua" }), apiGetAdminStats()])
@@ -67,11 +68,8 @@ export default function AdminDashboardPage() {
       selectedCategory === "Semua" ||
       evt.category.toLowerCase() === selectedCategory.toLowerCase();
 
-    const isClosed = evt.status === "completed" || evt.status === "cancelled";
     const matchesStatus =
       selectedStatus === "Semua" ||
-      (selectedStatus === "Buka" && !isClosed) ||
-      (selectedStatus === "Tutup" && isClosed) ||
       selectedStatus === evt.status;
 
     return matchesSearch && matchesCategory && matchesStatus;
@@ -90,10 +88,33 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleUpdateEventStatus = async (event: Event, status: EventStatus) => {
+    setUpdatingStatusId(event.id);
+    try {
+      const updated = await apiUpdateEvent(event.id, { status });
+      setEventList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setViewDetailEvent((current) => current?.id === updated.id ? updated : current);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Gagal mengubah status event.");
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
+
+  const handleStatusSelect = (event: Event, status: EventStatus) => {
+    if (status === "needs_revision") {
+      setRevisionNote({ event, note: "" });
+      return;
+    }
+
+    void handleUpdateEventStatus(event, status);
+  };
+
   // Action: Submit Revision Note
   const handleSubmitRevisionNote = async () => {
     if (!revisionNote || !revisionNote.note.trim()) return;
 
+    setUpdatingStatusId(revisionNote.event.id);
     try {
       const updated = await apiUpdateEvent(revisionNote.event.id, {
         status: "needs_revision",
@@ -106,8 +127,8 @@ export default function AdminDashboardPage() {
         try {
           await apiCreateNotification(
             revisionNote.event.createdBy,
-            "Event Perlu Diperbaiki",
-            `Pengajuan event "${revisionNote.event.title}" memerlukan perbaikan. Silakan lihat catatan admin dan edit kembali pengajuan Anda.`,
+            "Event Perlu Direvisi",
+            `Pengajuan event "${revisionNote.event.title}" memerlukan revisi. Silakan lihat catatan admin dan edit kembali pengajuan Anda.`,
             `/pengajuan-event?edit=${revisionNote.event.id}`
           );
         } catch (notifError) {
@@ -118,9 +139,11 @@ export default function AdminDashboardPage() {
 
       setRevisionNote(null);
       setViewDetailEvent(null);
-      alert("Event berhasil diubah ke status 'Perlu Perbaikan' dan catatan telah disimpan.");
+      alert("Status berhasil diubah menjadi 'Revisi' dan catatan telah disimpan.");
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal menyimpan catatan perbaikan.");
+    } finally {
+      setUpdatingStatusId(null);
     }
   };
 
@@ -142,16 +165,22 @@ export default function AdminDashboardPage() {
     published: "bg-cyan-50 text-cyan-800 border-cyan-200",
   };
   const statusLabels: Record<string, string> = {
-    pending_review: "Menunggu Review",
-    needs_revision: "Perlu Perbaikan",
+    pending_review: "Diajukan",
+    needs_revision: "Revisi",
     rejected: "Ditolak",
-    active: "Aktif",
+    active: "Disetujui",
     completed: "Selesai",
     cancelled: "Dibatalkan",
-    draft: "Draft",
+    draft: "Diajukan",
     approved: "Disetujui",
-    published: "Dipublikasikan",
+    published: "Disetujui",
   };
+  const reviewStatuses: { value: EventStatus; label: string }[] = [
+    { value: "pending_review", label: "Diajukan" },
+    { value: "needs_revision", label: "Revisi" },
+    { value: "rejected", label: "Ditolak" },
+    { value: "active", label: "Disetujui" },
+  ];
 
   return (
     <main className="flex-1 p-6 md:p-12 flex flex-col gap-8 bg-[#F7F4EE]">
@@ -288,12 +317,9 @@ export default function AdminDashboardPage() {
               className="px-3 py-1.5 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-md text-[#29374A] outline-none cursor-pointer focus:border-[#315E9E]"
             >
               <option value="Semua">Semua Status</option>
-              <option value="Buka">Buka (Aktif)</option>
-              <option value="Tutup">Tutup (Selesai)</option>
-              <option value="pending_review">Menunggu Review</option>
-              <option value="needs_revision">Perlu Perbaikan</option>
-              <option value="approved">Disetujui</option>
-              <option value="rejected">Ditolak</option>
+              {reviewStatuses.map((status) => (
+                <option key={status.value} value={status.value}>{status.label}</option>
+              ))}
             </select>
           </div>
         </div>
@@ -320,12 +346,24 @@ export default function AdminDashboardPage() {
               <tbody className="divide-y divide-[#E4DCCF]">
                 {filteredEvents.length > 0 ? (
                   filteredEvents.map((evt) => {
+                    const currentStatus = evt.status || "pending_review";
+                    const isLifecycleStatus = currentStatus === "completed" || currentStatus === "cancelled";
+                    const reviewStatus = currentStatus === "draft"
+                      ? "pending_review"
+                      : currentStatus === "approved" || currentStatus === "published"
+                        ? "active"
+                        : currentStatus;
                     return (
                       <tr key={evt.id} className="hover:bg-[#F7F4EE]/80 transition">
                         <td className="py-3 px-4 font-semibold text-[#29374A] max-w-xs truncate">
                           <Link href={`/event/${evt.id}`} className="hover:underline">
                             {evt.title}
                           </Link>
+                          {evt.eventType === "information" && (
+                            <span className="ml-2 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                              Informasi
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#F0E9DC] text-[#29374A] border border-[#E4DCCF]">
@@ -339,12 +377,28 @@ export default function AdminDashboardPage() {
                           {evt.organizer}
                         </td>
                         <td className="py-3 px-4 text-center font-bold text-[#29374A]">
-                          {evt.registeredCount || 0} / {evt.quota || 100}
+                          {evt.eventType === "information"
+                            ? "Tidak ada pendaftaran"
+                            : `${evt.registeredCount || 0} / ${evt.quota || 100}`}
                         </td>
                         <td className="py-3 px-4 text-center">
-                          <span className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold border ${statusColors[evt.status || "draft"]}`}>
-                            {statusLabels[evt.status || "draft"]}
-                          </span>
+                          {isLifecycleStatus ? (
+                            <span className={`inline-flex items-center rounded-md border px-2 py-1 text-xs font-semibold ${statusColors[currentStatus]}`}>
+                              {statusLabels[currentStatus]}
+                            </span>
+                          ) : (
+                            <select
+                              aria-label={`Ubah status ${evt.title}`}
+                              value={reviewStatus}
+                              disabled={updatingStatusId === evt.id}
+                              onChange={(e) => handleStatusSelect(evt, e.target.value as EventStatus)}
+                              className={`inline-flex max-w-44 items-center rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 ${statusColors[reviewStatus] || statusColors.pending_review}`}
+                            >
+                              {reviewStatuses.map((status) => (
+                                <option key={status.value} value={status.value}>{status.label}</option>
+                              ))}
+                            </select>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
@@ -422,6 +476,12 @@ export default function AdminDashboardPage() {
                   </p>
                 </div>
                 <div className="space-y-1">
+                  <label className="font-bold text-[#29374A]">Jenis Posting</label>
+                  <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
+                    {viewDetailEvent.eventType === "information" ? "Informasi saja" : "Event dengan pendaftaran"}
+                  </p>
+                </div>
+                <div className="space-y-1">
                   <label className="font-bold text-[#29374A]">Tanggal Pelaksanaan</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.date}</p>
                 </div>
@@ -458,30 +518,30 @@ export default function AdminDashboardPage() {
                 <div className="space-y-1">
                   <label className="font-bold text-[#29374A]">Status</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
-                    <span className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold border ${statusColors[viewDetailEvent.status || "draft"]}`}>
-                      {statusLabels[viewDetailEvent.status || "draft"]}
+                    <span className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold border ${statusColors[viewDetailEvent.status || "pending_review"]}`}>
+                      {statusLabels[viewDetailEvent.status || "pending_review"]}
                     </span>
                   </p>
                 </div>
-                <div className="space-y-1">
+                <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1">
                   <label className="font-bold text-[#29374A]">Biaya</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
                     {viewDetailEvent.price === 0 ? "Gratis" : `Rp ${viewDetailEvent.price.toLocaleString("id-ID")}`}
                   </p>
                 </div>
-                <div className="space-y-1">
+                <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1">
                   <label className="font-bold text-[#29374A]">Kuota</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.quota || "-"}</p>
                 </div>
-                <div className="space-y-1">
+                <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1">
                   <label className="font-bold text-[#29374A]">Pendaftar</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.registeredCount || 0}</p>
                 </div>
-                <div className="space-y-1 sm:col-span-2">
+                <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1 sm:col-span-2">
                   <label className="font-bold text-[#29374A]">Deadline Pendaftaran</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.registrationDeadline || "-"}</p>
                 </div>
-                <div className="space-y-1 sm:col-span-2">
+                <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1 sm:col-span-2">
                   <label className="font-bold text-[#29374A]">Link Pendaftaran</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
                     {viewDetailEvent.registrationUrl ? (
@@ -496,7 +556,7 @@ export default function AdminDashboardPage() {
               {/* Description */}
               <div className="space-y-1 pt-2 border-t border-[#E4DCCF]">
                 <label className="font-bold text-[#29374A]">Deskripsi Event</label>
-                <div className="prose prose-sm max-w-none bg-[#F7F4EE] p-4 rounded-md border border-[#E4DCCF] text-[#6F7580] whitespace-pre-wrap">
+                <div className="prose prose-sm max-w-none min-w-0 bg-[#F7F4EE] p-4 rounded-md border border-[#E4DCCF] text-[#6F7580] whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {viewDetailEvent.description}
                 </div>
               </div>
@@ -555,7 +615,7 @@ export default function AdminDashboardPage() {
               {/* Rejection Reason (if applicable) */}
               {(viewDetailEvent.status === "rejected" || viewDetailEvent.status === "needs_revision") && viewDetailEvent.rejectionReason && (
                 <div className="space-y-1 pt-2 border-t border-[#E4DCCF] bg-red-50 rounded-md p-4 border border-red-200">
-                  <label className="font-bold text-red-800">Catatan Admin (Alasan Penolakan/Perbaikan)</label>
+                  <label className="font-bold text-red-800">Catatan Admin (Alasan Penolakan/Revisi)</label>
                   <p className="text-red-700 bg-white p-3 rounded border border-red-200 whitespace-pre-wrap">
                     {viewDetailEvent.rejectionReason}
                   </p>
@@ -577,15 +637,6 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-4 border-t border-[#ECE5DA]">
-              {viewDetailEvent && !["needs_revision", "rejected", "completed", "cancelled"].includes(viewDetailEvent.status || "") && (
-                <button
-                  type="button"
-                  onClick={() => setRevisionNote({ event: viewDetailEvent, note: "" })}
-                  className="px-4 py-2 bg-orange-600 text-white rounded-md text-xs font-bold hover:bg-orange-700 transition cursor-pointer"
-                >
-                  Catatan Perbaikan
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => setViewDetailEvent(null)}
@@ -604,7 +655,7 @@ export default function AdminDashboardPage() {
           <div className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl max-w-md w-full p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between border-b border-[#E4DCCF] pb-3 mb-4">
               <h3 className="text-base font-bold text-[#29374A]">
-                Catatan Perbaikan untuk Event #{revisionNote.event.id}
+                Catatan Revisi untuk Event #{revisionNote.event.id}
               </h3>
               <button
                 type="button"
@@ -617,16 +668,16 @@ export default function AdminDashboardPage() {
 
             <div className="space-y-4">
               <p className="text-xs text-[#6F7580]">
-                Event ini akan diubah statusnya menjadi <strong className="text-orange-700">"Perlu Perbaikan"</strong>.
+                Status event/informasi akan diubah menjadi <strong className="text-orange-700">Revisi</strong>.
                 Pengguna yang mengajukan event akan melihat catatan ini saat mengedit kembali pengajuannya.
               </p>
               <div className="space-y-1.5">
-                <label className="font-bold text-[#29374A] block">Catatan Perbaikan *</label>
+                <label className="font-bold text-[#29374A] block">Catatan revisi *</label>
                 <textarea
                   value={revisionNote.note}
                   onChange={(e) => setRevisionNote({ ...revisionNote, note: e.target.value })}
                   rows={5}
-                  placeholder="Jelaskan bagian-bagian yang perlu diperbaiki atau ditambahkan pada pengajuan event ini..."
+                  placeholder="Jelaskan bagian yang harus direvisi..."
                   className="w-full px-3 py-2 bg-[#F7F4EE] border border-[#E4DCCF] rounded-md focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E] resize-y"
                   required
                 />
@@ -644,9 +695,10 @@ export default function AdminDashboardPage() {
               <button
                 type="button"
                 onClick={handleSubmitRevisionNote}
-                className="px-4 py-2 bg-orange-600 text-white rounded-md text-xs font-bold hover:bg-orange-700 cursor-pointer"
+                disabled={!revisionNote.note.trim() || updatingStatusId === revisionNote.event.id}
+                className="px-4 py-2 bg-orange-600 text-white rounded-md text-xs font-bold hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
-                Kirim Catatan & Ubah Status
+                Simpan Catatan Revisi
               </button>
             </div>
           </div>

@@ -95,7 +95,9 @@ export async function PATCH(
       body.status = "pending_review";
     }
 
-    const updated = await updateEvent(id, body as Partial<CreateEventDTO>);
+    const updated = await updateEvent(id, body as Partial<CreateEventDTO>, {
+      allowRejected: user.role === "admin",
+    });
 
     if (!updated) {
       return NextResponse.json(

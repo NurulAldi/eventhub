@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { apiGetEventById, apiGetEvents, apiRegisterEvent, apiGetUserRegistrations, apiGetNotificationPreferences, apiUpdateEvent, apiGetEventRegistrations } from "@/lib/api";
+import { apiGetEventById, apiGetEvents, apiRegisterEvent, apiGetUserRegistrations, apiGetNotificationPreferences, apiUpdateEvent, apiGetEventRegistrations, apiCreateNotification } from "@/lib/api";
 import type { DescriptionBlock, EventStatus, EventRegistration } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import EventCard from "@/components/EventCard";
@@ -42,14 +42,14 @@ function EventDetailContent({ params }: Props) {
   // Admin: status change
   const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [revisionNote, setRevisionNote] = useState("");
+  const [showRevisionModal, setShowRevisionModal] = useState(false);
 
   const statusOptions: Array<{ value: EventStatus; label: string }> = [
-    { value: "pending_review", label: "Menunggu Review" },
-    { value: "needs_revision", label: "Perlu Perbaikan" },
+    { value: "pending_review", label: "Diajukan" },
+    { value: "needs_revision", label: "Revisi" },
     { value: "rejected", label: "Ditolak" },
-    { value: "active", label: "Aktif" },
-    { value: "completed", label: "Selesai" },
-    { value: "cancelled", label: "Dibatalkan" },
+    { value: "active", label: "Disetujui" },
   ];
   const statusColors: Record<string, string> = {
     pending_review: "bg-amber-50 text-amber-800 border-amber-200",
@@ -62,6 +62,13 @@ function EventDetailContent({ params }: Props) {
 
   const handleStatusChange = async (nextStatus: EventStatus) => {
     if (!event) return;
+    if (nextStatus === "needs_revision") {
+      setRevisionNote("");
+      setStatusDropdownOpen(false);
+      setShowRevisionModal(true);
+      return;
+    }
+
     setIsUpdatingStatus(true);
     try {
       const updated = await apiUpdateEvent(event.id, { status: nextStatus });
@@ -73,6 +80,37 @@ function EventDetailContent({ params }: Props) {
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal memperbarui status event.");
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleSubmitRevisionNote = async () => {
+    if (!event || !revisionNote.trim()) return;
+
+    setIsUpdatingStatus(true);
+    try {
+      const updated = await apiUpdateEvent(event.id, {
+        status: "needs_revision",
+        rejectionReason: revisionNote.trim(),
+      });
+      setEvent(updated);
+      setShowRevisionModal(false);
+
+      if (event.createdBy) {
+        try {
+          await apiCreateNotification(
+            event.createdBy,
+            "Event Perlu Direvisi",
+            `Pengajuan event "${event.title}" memerlukan revisi. Silakan lihat catatan admin dan edit kembali pengajuan Anda.`,
+            `/pengajuan-event?edit=${event.id}`
+          );
+        } catch (notificationError) {
+          console.error("Gagal membuat notifikasi revisi:", notificationError);
+        }
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Gagal menyimpan catatan revisi.");
     } finally {
       setIsUpdatingStatus(false);
     }
@@ -100,6 +138,13 @@ function EventDetailContent({ params }: Props) {
         const fetchedEvent = await apiGetEventById(id);
         if (!isMounted) return;
         setEvent(fetchedEvent);
+        if (fetchedEvent.eventType === "information") {
+          setIsRegistered(false);
+          setRegisteredTicket(null);
+          setShowModal(false);
+          setShowTicketModal(false);
+          setShowAllRegistrationsModal(false);
+        }
         if (user?.id) {
           // Server sudah membuang event yang tidak aktif dari wishlist. Samakan
           // salinan lokal agar tombol "Tersimpan" tidak tertinggal.
@@ -107,35 +152,45 @@ function EventDetailContent({ params }: Props) {
             pruneWishlistIds(user.id, [fetchedEvent.id]);
           }
           setIsSaved(isEventInWishlist(user.id, fetchedEvent.id));
-          const userTickets = getRegisteredTickets(user.id);
-          const found = userTickets.find((ticket) => ticket.eventId === fetchedEvent.id);
-          if (found) {
-            setIsRegistered(true);
-            setRegisteredTicket(found);
-          } else {
-            apiGetUserRegistrations()
-              .then((serverTickets) => {
-                if (isMounted) {
-                  const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
-                  if (sFound) {
-                    setIsRegistered(true);
-                    setRegisteredTicket(sFound);
+          if (fetchedEvent.eventType !== "information") {
+            const userTickets = getRegisteredTickets(user.id);
+            const found = userTickets.find((ticket) => ticket.eventId === fetchedEvent.id);
+            if (found) {
+              setIsRegistered(true);
+              setRegisteredTicket(found);
+            } else {
+              apiGetUserRegistrations()
+                .then((serverTickets) => {
+                  if (isMounted) {
+                    const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
+                    if (sFound) {
+                      setIsRegistered(true);
+                      setRegisteredTicket(sFound);
+                    }
                   }
-                }
-              })
-              .catch(() => {});
+                })
+                .catch(() => {});
+            }
           }
         }
 
         try {
           const all = await apiGetEvents({ category: fetchedEvent.category });
           if (isMounted) {
-            setRelatedEvents(all.filter((e) => e.id !== fetchedEvent.id).slice(0, 3));
+            setRelatedEvents(
+              all
+                .filter((e) => e.id !== fetchedEvent.id && e.eventType === fetchedEvent.eventType)
+                .slice(0, 3)
+            );
           }
         } catch {
           const fallbackEvents = await apiGetEvents();
           if (isMounted) {
-            setRelatedEvents(fallbackEvents.filter((e) => e.id !== fetchedEvent.id).slice(0, 3));
+            setRelatedEvents(
+              fallbackEvents
+                .filter((e) => e.id !== fetchedEvent.id && e.eventType === fetchedEvent.eventType)
+                .slice(0, 3)
+            );
           }
         }
       } catch (err) {
@@ -186,7 +241,7 @@ function EventDetailContent({ params }: Props) {
 
   // Fetch registrations for event creator
   useEffect(() => {
-    if (!event || !user || (!isEventCreator && !isAdmin)) return;
+    if (!event || event.eventType === "information" || !user || (!isEventCreator && !isAdmin)) return;
     const eventId = event.id;
 
     let isMounted = true;
@@ -307,7 +362,8 @@ function EventDetailContent({ params }: Props) {
     /^\d{4}-\d{2}-\d{2}$/.test(event.registrationDeadline) &&
     new Date(`${event.registrationDeadline}T23:59:59`).getTime() < new Date().setHours(0, 0, 0, 0)
   );
-  const isClosed = ["completed", "cancelled", "rejected"].includes(event.status || "") || registrationDeadlinePassed;
+  const isClosed = event.eventType !== "information" &&
+    (["completed", "cancelled", "rejected"].includes(event.status || "") || registrationDeadlinePassed);
   // Wishlist hanya untuk event yang tampil publik (aktif/terbit), sama seperti aturan server.
   const isBookmarkable = !event.status || ["active", "published"].includes(event.status);
   const popularityLabel = getPopularityLabel(event);
@@ -321,6 +377,7 @@ function EventDetailContent({ params }: Props) {
   const executionStatus = lifecycleStatus.label;
 
   const handleOpenRegistration = () => {
+    if (event.eventType === "information") return;
     if (isClosed) return;
     if (isRegistered || isEventCreator || isAdmin) return;
     if (!isLoggedIn) { router.push("/login"); return; }
@@ -329,6 +386,7 @@ function EventDetailContent({ params }: Props) {
   };
 
   const handleConfirmRegistration = async () => {
+    if (event.eventType === "information") return;
     if (isClosed || isRegistered || isEventCreator || isAdmin) return;
     try {
       const response = await apiRegisterEvent(event.id);
@@ -365,6 +423,31 @@ function EventDetailContent({ params }: Props) {
     { id: "kontak", label: "Kontak Penyelenggara" },
     ...((isEventCreator || isAdmin) ? [{ id: "pendaftar" as TabType, label: "Pendaftar" }] : []),
   ];
+  const descriptionBlocks = event.descriptionBlocks?.length
+    ? event.descriptionBlocks
+    : [{ id: "legacy", type: "paragraph", content: event.description } as DescriptionBlock];
+  const renderDescriptionBlocks = () => descriptionBlocks.map((block) => {
+    if (block.type === "image") {
+      return (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          key={block.id}
+          src={block.content}
+          alt={block.alt || "Gambar deskripsi event"}
+          className="max-h-96 w-full rounded-2xl object-cover shadow-sm my-4"
+        />
+      );
+    }
+    const Tag = block.type === "paragraph" ? "p" : block.type === "heading1" ? "h3" : block.type === "heading2" ? "h4" : "h5";
+    return (
+      <Tag
+        key={block.id}
+        className={block.type === "paragraph" ? "text-gray-600" : "font-bold text-gray-900 text-lg mt-4"}
+      >
+        {block.content}
+      </Tag>
+    );
+  });
 
   return (
     <div className="bg-white min-h-screen">
@@ -384,16 +467,16 @@ function EventDetailContent({ params }: Props) {
           </Link>
           <span className="text-gray-300">/</span>
           <span className="text-gray-700 font-semibold truncate max-w-xs sm:max-w-md">
-            Detail Event
+            {event.eventType === "information" ? "Detail Informasi" : "Detail Event"}
           </span>
         </nav>
 
-        {/* Top Section: Poster Kiri & Info Box Kanan (2-Column Layout Sesuai Gambar 3) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start mb-10">
+        {/* Top Section: sampul horizontal untuk informasi, dua kolom untuk event */}
+        <div className={event.eventType === "information" ? "mb-10" : "grid grid-cols-1 lg:grid-cols-12 gap-8 items-start mb-10"}>
           
-          {/* Kolom Kiri: Poster Poster Image */}
-          <div className="lg:col-span-5 w-full">
-            <div className="relative aspect-[4/3] sm:aspect-square lg:aspect-[4/3.8] rounded-2xl overflow-hidden bg-gradient-to-br from-blue-700 via-blue-800 to-indigo-900 shadow-md">
+          {/* Sampul */}
+          <div className={event.eventType === "information" ? "w-full max-w-5xl mx-auto" : "lg:col-span-5 w-full"}>
+            <div className={`relative ${event.eventType === "information" ? "aspect-[4/3] sm:aspect-[16/7]" : "aspect-[4/3] sm:aspect-square lg:aspect-[4/3.8]"} rounded-2xl overflow-hidden bg-gradient-to-br from-blue-700 via-blue-800 to-indigo-900 shadow-md`}>
               <Image
                 src={event.image}
                 alt={event.title}
@@ -424,7 +507,8 @@ function EventDetailContent({ params }: Props) {
             </div>
           </div>
 
-          {/* Kolom Kanan: Detail Informasi Lengkap */}
+          {/* Ringkasan event di samping sampul */}
+          {event.eventType !== "information" && (
           <div className="lg:col-span-7 flex flex-col gap-5">
             
             {/* Badges Baris Atas */}
@@ -450,7 +534,7 @@ function EventDetailContent({ params }: Props) {
                 )}
               </div>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold">
-                🏆 {event.category}
+              {event.category}
               </span>
               {isAdmin && (
                 <div className="relative inline-block">
@@ -501,9 +585,6 @@ function EventDetailContent({ params }: Props) {
               </h1>
               <p className="mt-1.5 text-sm sm:text-base text-gray-600 font-medium">
                 {event.organizer}
-              </p>
-              <p className="mt-2 text-xs sm:text-sm text-gray-500 leading-relaxed">
-                {event.description}
               </p>
             </div>
 
@@ -754,7 +835,7 @@ function EventDetailContent({ params }: Props) {
                   if (user?.id) setIsSaved(toggleWishlist(user.id, event.id));
                 }}
                 disabled={!isBookmarkable}
-                title={isBookmarkable ? undefined : "Event yang tidak aktif tidak dapat disimpan ke wishlist"}
+                title={isBookmarkable ? undefined : "Konten yang tidak aktif tidak dapat disimpan"}
                 className={`py-3 px-5 border rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2 cursor-pointer ${
                   isSaved
                     ? "border-blue-300 bg-blue-50 text-blue-700"
@@ -764,14 +845,29 @@ function EventDetailContent({ params }: Props) {
                 <svg className={`w-4 h-4 ${isSaved ? "text-blue-700 fill-blue-700" : "text-gray-500"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
                 </svg>
-                {isSaved ? "Tersimpan" : isBookmarkable ? "Simpan Event" : "Hanya event aktif"}
+                {isSaved ? "Tersimpan" : isBookmarkable ? "Simpan Event" : "Hanya konten aktif"}
               </button>
             </div>
 
           </div>
+          )}
         </div>
 
-        {/* Tab Navigation & Konten Detail - Sesuai Gambar 3 */}
+        {event.eventType === "information" ? (
+          <article className="mx-auto mb-10 max-w-3xl text-left">
+            <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-gray-900">
+              {event.title}
+            </h1>
+            <div className="mt-4 flex items-center justify-between gap-4 border-y border-gray-200 py-3 text-sm">
+              <span className="min-w-0 truncate font-semibold text-gray-800">{event.organizer}</span>
+              <time className="shrink-0 text-gray-500" dateTime={event.date}>{formattedDate}</time>
+            </div>
+            <div className="mt-6 flex flex-col gap-4 text-sm leading-relaxed sm:text-base">
+              {renderDescriptionBlocks()}
+            </div>
+          </article>
+        ) : (
+        /* Tab Navigation & Konten Detail - Khusus event */
         <div className="border-t border-gray-200 pt-8">
           
           {/* Tabs Menu */}
@@ -827,50 +923,11 @@ function EventDetailContent({ params }: Props) {
               {activeTab === "deskripsi" && (
                 <div className="flex flex-col gap-6">
                   <div>
-                    <h2 className="text-xl font-bold text-gray-900 mb-3">Tentang Event</h2>
+                    <h2 className="text-xl font-bold text-gray-900 mb-3">
+                      Tentang Event
+                    </h2>
                     <div className="text-sm sm:text-base text-gray-600 leading-relaxed space-y-4">
-                      {(event.descriptionBlocks?.length
-                        ? event.descriptionBlocks
-                        : [{ id: "legacy", type: "paragraph", content: event.description } as DescriptionBlock]
-                      ).map((block) => {
-                        if (block.type === "image") {
-                          return (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              key={block.id}
-                              src={block.content}
-                              alt={block.alt || "Gambar deskripsi event"}
-                              className="max-h-96 w-full rounded-2xl object-cover shadow-sm my-4"
-                            />
-                          );
-                        }
-                        const Tag = block.type === "paragraph" ? "p" : block.type === "heading1" ? "h3" : block.type === "heading2" ? "h4" : "h5";
-                        return (
-                          <Tag
-                            key={block.id}
-                            className={block.type === "paragraph" ? "text-gray-600" : "font-bold text-gray-900 text-lg mt-4"}
-                          >
-                            {block.content}
-                          </Tag>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Banner Kutipan / Quote Card - Sesuai Gambar 3 */}
-                  <div className="bg-gradient-to-r from-blue-50/80 to-indigo-50/80 border border-blue-200/60 rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center gap-4">
-                    <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-gray-900 text-sm sm:text-base">
-                        Bersama Ide Mahasiswa, Kita Wujudkan Indonesia yang Lebih Baik
-                      </h4>
-                      <p className="text-xs sm:text-sm text-gray-500 italic mt-0.5">
-                        &quot;Inovasi hari ini, perubahan nyata untuk masa depan.&quot;
-                      </p>
+                      {renderDescriptionBlocks()}
                     </div>
                   </div>
 
@@ -895,7 +952,9 @@ function EventDetailContent({ params }: Props) {
 
               {activeTab === "persyaratan" && (
                 <div className="flex flex-col gap-4">
-                  <h2 className="text-xl font-bold text-gray-900 mb-2">Persyaratan Peserta</h2>
+                  <h2 className="text-xl font-bold text-gray-900 mb-2">
+                    Persyaratan Peserta
+                  </h2>
                   <div className="space-y-3">
                     {(event.requirements && event.requirements.length > 0
                       ? event.requirements
@@ -1123,18 +1182,22 @@ function EventDetailContent({ params }: Props) {
                 </Link>
               </div>
             </div>
-
           </div>
 
         </div>
+        )}
 
         {/* Bottom Section: Event Terkait Lainnya */}
         {relatedEvents.length > 0 && (
           <div className="mt-16 pt-10 border-t border-gray-200">
             <div className="flex items-center justify-between mb-6">
               <div>
-                <h2 className="text-xl font-bold text-gray-900">Event Terkait Lainnya</h2>
-                <p className="text-xs text-gray-500 mt-0.5">Kegiatan serupa yang mungkin menarik minatmu</p>
+                <h2 className="text-xl font-bold text-gray-900">
+                  {event.eventType === "information" ? "Informasi Terkait Lainnya" : "Event Terkait Lainnya"}
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {event.eventType === "information" ? "Informasi kampus lainnya" : "Kegiatan serupa yang mungkin menarik minatmu"}
+                </p>
               </div>
               <Link href="/event" className="text-sm font-semibold text-blue-700 hover:text-blue-800 transition">
                 Jelajahi Semua →
@@ -1309,6 +1372,47 @@ function EventDetailContent({ params }: Props) {
                 className="w-full py-2.5 bg-blue-700 text-white font-semibold text-sm rounded-xl hover:bg-blue-800 transition"
               >
                 Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRevisionModal && event && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-bold text-gray-900">Catatan Revisi</h3>
+            <p className="mt-2 text-sm text-gray-600">
+              Berikan catatan yang menjelaskan bagian event/informasi yang harus direvisi.
+            </p>
+            <label htmlFor="revision-note" className="mt-4 block text-sm font-semibold text-gray-800">
+              Catatan revisi *
+            </label>
+            <textarea
+              id="revision-note"
+              value={revisionNote}
+              onChange={(e) => setRevisionNote(e.target.value)}
+              rows={5}
+              placeholder="Jelaskan bagian yang harus direvisi..."
+              className="mt-1 w-full min-w-0 rounded-lg border border-gray-300 p-3 text-sm focus:border-blue-600 focus:outline-none"
+              required
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRevisionModal(false)}
+                disabled={isUpdatingStatus}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitRevisionNote}
+                disabled={!revisionNote.trim() || isUpdatingStatus}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Simpan Catatan
               </button>
             </div>
           </div>

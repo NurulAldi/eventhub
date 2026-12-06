@@ -98,6 +98,7 @@ export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
  * Schema Pembuatan Event
  */
 export const createEventSchema = z.object({
+  eventType: z.enum(["event", "information"]).default("event"),
   title: z
     .string()
     .trim()
@@ -170,6 +171,7 @@ export type CreateEventInput = z.infer<typeof createEventSchema>;
  * menimpa data event asli dengan nilai default.
  */
 const updateEventFields = {
+  eventType: z.enum(["event", "information"]),
   title: createEventSchema.shape.title,
   description: createEventSchema.shape.description,
   category: createEventSchema.shape.category,
@@ -196,7 +198,7 @@ const updateEventFields = {
   speakers: createEventSchema.shape.speakers,
   facilities: createEventSchema.shape.facilities,
   contactPic: createEventSchema.shape.contactPic,
-  status: z.enum(["active", "pending_review", "needs_revision", "rejected", "completed", "cancelled"]),
+  status: z.enum(["pending_review", "needs_revision", "rejected", "active"]),
   rejectionReason: z.string(),
 };
 

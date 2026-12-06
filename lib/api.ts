@@ -16,6 +16,7 @@ export interface EventQueryParams {
 
 export interface CreateEventPayload {
   id?: string;
+  eventType?: "event" | "information";
   title: string;
   description: string;
   date: string;

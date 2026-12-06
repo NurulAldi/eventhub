@@ -28,6 +28,7 @@ export type DescriptionBlock =
 
 export interface Event {
   id: string;
+  eventType?: "event" | "information";
   title: string;
   description: string;
   date: string; // Format e.g.: "2026-10-28" or "28 Oktober 2026"

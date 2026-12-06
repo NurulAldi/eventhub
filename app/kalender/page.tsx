@@ -75,7 +75,7 @@ function CalendarPageContent() {
       try {
         const data = await apiGetEvents({ sortBy: "deadline-terdekat" });
         if (isMounted) {
-          setEvents(data);
+          setEvents(data.filter((event) => event.eventType !== "information"));
           setError(null);
         }
       } catch (err) {

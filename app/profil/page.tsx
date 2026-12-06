@@ -695,9 +695,15 @@ export default function ProfilePage() {
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#F0E9DC] text-[#29374A] border border-[#E4DCCF]">
                         {evt.category}
                       </span>
-                      <span className="text-xs font-bold text-emerald-700">
-                        {evt.price === 0 ? "Gratis" : `Rp ${evt.price.toLocaleString("id-ID")}`}
-                      </span>
+                      {evt.eventType === "information" ? (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700">
+                          Informasi
+                        </span>
+                      ) : (
+                        <span className="text-xs font-bold text-emerald-700">
+                          {evt.price === 0 ? "Gratis" : `Rp ${evt.price.toLocaleString("id-ID")}`}
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-sm sm:text-base font-bold text-[#29374A]">
                       {evt.title}

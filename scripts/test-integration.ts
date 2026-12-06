@@ -259,6 +259,18 @@ async function runTests() {
         "updateEventSchema tidak menyisipkan nilai default saat hanya status dikirim",
         JSON.stringify(parsedStatusOnly)
       );
+      const supportedStatuses = [
+        "pending_review", "needs_revision", "rejected", "active",
+      ] as const;
+      assert(
+        supportedStatuses.every((status) => updateEventSchema.safeParse({ status }).success),
+        "updateEventSchema menerima hanya empat status review"
+      );
+      assert(
+        !updateEventSchema.safeParse({ status: "completed" }).success &&
+          !updateEventSchema.safeParse({ status: "published" }).success,
+        "updateEventSchema menolak status di luar empat status review"
+      );
 
       // Event dengan data khusus, lalu disetujui admin seperti di dashboard.
       const approvalEvent = await createEvent({
@@ -304,6 +316,34 @@ async function runTests() {
       );
 
       await deleteEvent(approvalEvent.id);
+
+      const information = await createEvent({
+        eventType: "information",
+        title: "Test Informasi Dashboard",
+        description: "Informasi uji untuk memastikan perubahan status tidak menghapus data.",
+        date: "2027-12-10",
+        location: "Informasi umum",
+        category: "Beasiswa",
+        organizer: "Panitia Informasi",
+        status: "pending_review",
+      });
+      createdTestIds.push(information.id);
+
+      const approvedInformation = await updateEvent(
+        information.id,
+        updateEventSchema.parse({ status: "active" })
+      );
+      assert(
+        !!approvedInformation &&
+          approvedInformation.eventType === "information" &&
+          approvedInformation.status === "active" &&
+          approvedInformation.title === information.title &&
+          approvedInformation.description === information.description &&
+          approvedInformation.location === information.location &&
+          approvedInformation.price === information.price,
+        "Perubahan status informasi tersimpan tanpa mengubah isi informasinya",
+        JSON.stringify(approvedInformation)
+      );
     } catch (err) {
       assert(false, "Perubahan status tidak menimpa data event", String(err));
     }

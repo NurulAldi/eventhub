@@ -22,10 +22,11 @@ const CATEGORY_COLORS: Record<string, string> = {
 
 export default function EventCard({ event, showPrice = true }: EventCardProps) {
   const lifecycle = getEventLifecycleStatus(event);
-  const isClosed = lifecycle.isClosed;
-  const executionStatus = lifecycle.label;
+  const isInformation = event.eventType === "information";
+  const isClosed = !isInformation && lifecycle.isClosed;
+  const executionStatus = isInformation ? "" : lifecycle.label;
 
-  const popularityLabel = getPopularityLabel(event);
+  const popularityLabel = isInformation ? "" : getPopularityLabel(event);
   const categoryColorClass = CATEGORY_COLORS[event.category] ?? "bg-gray-100 text-gray-700";
 
   const priceDisplay = event.price === 0
@@ -52,7 +53,7 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
           />
           {/* Badges on image */}
           <div className="absolute top-2 left-2 flex flex-col gap-1">
-            {!isClosed && !executionStatus && (
+            {!isInformation && !isClosed && !executionStatus && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 backdrop-blur-sm text-green-700 text-[11px] font-semibold shadow-sm border border-green-100">
                 <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                   <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
@@ -83,10 +84,17 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
         <div className="p-3.5 flex-1 flex flex-col gap-2">
           {/* Category + Price */}
           <div className="flex items-center justify-between gap-2">
-            <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${categoryColorClass}`}>
-              {event.category}
-            </span>
-            {showPrice && (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${categoryColorClass}`}>
+                {event.category}
+              </span>
+              {event.eventType === "information" && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                  Informasi
+                </span>
+              )}
+            </div>
+            {showPrice && event.eventType !== "information" && (
               <span className={`text-[11px] font-bold ${event.price === 0 ? "text-green-600" : "text-gray-700"}`}>
                 {priceDisplay}
               </span>
@@ -113,9 +121,9 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
                 <rect x="3" y="4" width="18" height="18" rx="2" strokeWidth="2"/>
                 <path d="M16 2v4M8 2v4M3 10h18" strokeWidth="2" strokeLinecap="round"/>
               </svg>
-              <span>{formattedDate}</span>
+              <span>{isInformation ? `Dipublikasikan ${formattedDate}` : formattedDate}</span>
             </div>
-            {event.registrationDeadline && lifecycle.deadlineDays !== null && lifecycle.deadlineDays >= 0 && (
+            {!isInformation && event.registrationDeadline && lifecycle.deadlineDays !== null && lifecycle.deadlineDays >= 0 && (
               <div className="flex items-center gap-1.5 text-xs">
                 <svg className="w-3.5 h-3.5 text-orange-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <circle cx="12" cy="12" r="9" strokeWidth="2"/>
