@@ -17,7 +17,9 @@ import { initSchema, query, queryOne, testConnection, getPool } from "../lib/db"
 import { runMigrations } from "../lib/migrations";
 import {
   EventDeletionConflictError,
+  getAdminEvents,
   getAllEvents,
+  getPendingEventSubmissions,
   getVisibleEventById,
   createEvent,
   updateEvent,
@@ -37,6 +39,8 @@ import {
 } from "../lib/services/wishlist-service";
 import {
   getUserNotificationPreferences,
+  getUserNotifications,
+  syncUserNotifications,
   updateUserNotificationPreferences,
 } from "../lib/services/notification-service";
 import { checkRateLimit, resetRateLimit } from "../lib/rate-limit";
@@ -112,6 +116,7 @@ async function runTests() {
     console.log("\n[2] Setup Data Pengujian Terisolasi (Users & Events)");
     let testUserId = "";
     let testUser2Id = "";
+    let testAdminId = "";
     let testEvt1Id = "";
     let testEvt2Id = "";
     let limitedQuotaEvtId = "";
@@ -141,6 +146,17 @@ async function runTests() {
       if (user2) {
         testUser2Id = user2.id;
         createdUserIds.push(testUser2Id);
+      }
+
+      const adminUser = await queryOne<{ id: string }>(
+        `INSERT INTO users (name, email, university, password_hash, role)
+         VALUES ($1, $2, $3, $4, 'admin')
+         RETURNING id`,
+        ["Admin Uji", `test_admin_${Date.now()}@example.com`, "UNP Padang", "fakehash"]
+      );
+      if (adminUser) {
+        testAdminId = adminUser.id;
+        createdUserIds.push(testAdminId);
       }
 
       // Buat event uji
@@ -197,7 +213,7 @@ async function runTests() {
       createdTestIds.push(limitedQuotaEvtId);
 
       assert(
-        !!testUserId && !!testUser2Id && !!testEvt1Id && !!testEvt2Id,
+        !!testUserId && !!testUser2Id && !!testAdminId && !!testEvt1Id && !!testEvt2Id,
         "User dan Event pengujian sementara berhasil dibuat"
       );
     } catch (err) {
@@ -247,6 +263,21 @@ async function runTests() {
         status: "pending_review",
       }, testUser2Id);
       createdTestIds.push(privateEvent.id);
+
+      assert(
+        (await getAdminEvents()).some((event) => event.id === privateEvent.id),
+        "Daftar admin menyertakan pengajuan pending yang tidak tampil di daftar publik"
+      );
+      assert(
+        (await getPendingEventSubmissions()).some((event) => event.id === privateEvent.id),
+        "Query pengajuan pending mengembalikan event untuk sinkronisasi notifikasi admin"
+      );
+      await syncUserNotifications(testAdminId, "admin");
+      assert(
+        (await getUserNotifications(testAdminId, "admin"))
+          .some((notification) => notification.id === `admin-submission-${privateEvent.id}`),
+        "Sinkronisasi admin membuat notifikasi untuk pengajuan pending"
+      );
 
       const allStatusEvents = await getAllEvents({ status: "Semua" });
       assert(

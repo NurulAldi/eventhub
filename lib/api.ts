@@ -122,6 +122,23 @@ export async function apiGetEvents(params: EventQueryParams = {}): Promise<Event
   return response.json();
 }
 
+export async function apiGetAdminEvents(): Promise<Event[]> {
+  const response = await fetch(`${getBaseUrl()}/api/admin/events`, {
+    method: "GET",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(errorData.error || `Gagal mengambil data event admin (HTTP ${response.status})`);
+  }
+
+  return response.json();
+}
+
 /**
  * Mengambil detail satu event berdasarkan ID
  */

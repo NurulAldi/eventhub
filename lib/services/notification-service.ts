@@ -1,6 +1,10 @@
 import { query, queryOne } from "@/lib/db";
 import { AppNotification, NotificationRole, ReminderTrigger } from "@/lib/notifications";
-import { getAllEvents, getUserSubmissions } from "./event-service";
+import {
+  getAllEvents,
+  getPendingEventSubmissions,
+  getUserSubmissions,
+} from "./event-service";
 import { getUserWishlistEventIds } from "./wishlist-service";
 import { getUserRegistrations } from "./registration-service";
 import { getCalendarDaysDiff } from "@/lib/event-lifecycle";
@@ -195,7 +199,9 @@ export async function syncUserNotifications(
   if (!userId) return [];
 
   const prefs = await getUserNotificationPreferences(userId);
-  const allEvents = await getAllEvents({ status: "Semua" });
+  const allEvents = role === "admin"
+    ? await getPendingEventSubmissions()
+    : await getAllEvents({ status: "Semua" });
 
   if (role === "admin") {
     // Notifikasi pengajuan event untuk admin.

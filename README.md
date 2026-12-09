@@ -439,6 +439,10 @@ DB_SSL=false
 # CA khusus opsional jika provider database tidak menggunakan CA tepercaya bawaan.
 # Simpan sertifikat PEM di environment aman dan gunakan \n untuk pemisah baris.
 # DB_SSL_CA="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+
+# Jangan ubah verifikasi sertifikat di production.
+# Fallback development sementara saja; lebih aman gunakan DB_SSL_CA.
+# DB_SSL_REJECT_UNAUTHORIZED=false
 ```
 
 ### Mempertahankan Persistensi Data
@@ -518,14 +522,24 @@ npm run build
 * **Penyebab:** Database server lokal atau kontainer Docker belum dinyalakan.
 * **Solusi:** Jalankan `docker compose up -d` atau pastikan service PostgreSQL lokal Anda dalam keadaan *Running*.
 
-#### 4. Port 5432 atau Port 3000 Sedang Digunakan (*Port Conflict*)
+#### 5. Error: `self-signed certificate in certificate chain`
+* **Penyebab:** Sertifikat TLS database ditandatangani CA yang belum dipercaya oleh Node.js. Koneksi Supabase tetap memverifikasi sertifikat secara default.
+* **Solusi aman:** Unduh CA certificate dari **Database Settings → SSL Configuration** di dashboard Supabase, lalu set `DB_SSL_CA` pada `.env.local` ke isi sertifikat PEM. Gunakan `\n` untuk pemisah baris:
+  ```env
+  DB_SSL=true
+  DB_SSL_CA="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+  ```
+  Restart server Next.js setelah mengubah konfigurasi agar connection pool dibuat ulang. Jangan menyalin sertifikat contoh di atas apa adanya.
+* **Fallback development sementara:** Jika CA belum tersedia, `DB_SSL_REJECT_UNAUTHORIZED=false` akan melewati verifikasi sertifikat dan rentan terhadap serangan man-in-the-middle. Gunakan hanya untuk development dengan data non-sensitif; jangan gunakan di production. Hapus pengaturan ini setelah `DB_SSL_CA` dikonfigurasi.
+
+#### 6. Port 5432 atau Port 3000 Sedang Digunakan (*Port Conflict*)
 * **Solusi Port Database (5432):** Ubah pemetaan port host di file `.env.local` dan `docker-compose.yml` (misal: `POSTGRES_PORT=5433`).
 * **Solusi Port Web (3000):** Jalankan Next.js pada port alternatif:
   ```bash
   npm run dev -- -p 3001
   ```
 
-#### 5. Data event kosong setelah inisialisasi
+#### 7. Data event kosong setelah inisialisasi
 `npm run db:init` hanya membuat schema dan tidak memasukkan event awal. Event hanya dapat ditambahkan melalui dashboard admin setelah admin berhasil login.
 
 ---

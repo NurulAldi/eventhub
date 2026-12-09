@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { apiGetEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
+import { apiGetAdminEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
 import { Event, EventStatus } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import { isHttpUrl } from "@/lib/http-url";
@@ -30,7 +30,7 @@ export default function AdminDashboardPage() {
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
   const loadAdminData = () => {
-    Promise.all([apiGetEvents({ status: "Semua" }), apiGetAdminStats()])
+    Promise.all([apiGetAdminEvents(), apiGetAdminStats()])
       .then(([data, stats]) => {
         setEventList(data);
         setTotalUsers(stats.totalUsers);

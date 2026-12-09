@@ -382,6 +382,27 @@ export async function getUserSubmissions(userId: string): Promise<Event[]> {
   return rows.map(mapRowToEvent);
 }
 
+export async function getAdminEvents(): Promise<Event[]> {
+  await syncEventStatuses();
+  const rows = await query<DatabaseEventRow>(
+    `SELECT * FROM events
+     WHERE archived_at IS NULL
+     ORDER BY CASE WHEN status IN ('active', 'published') THEN 0 ELSE 1 END ASC,
+              COALESCE(activated_at, updated_at, created_at) DESC NULLS LAST,
+              date DESC;`
+  );
+  return rows.map(mapRowToEvent);
+}
+
+export async function getPendingEventSubmissions(): Promise<Event[]> {
+  const rows = await query<DatabaseEventRow>(
+    `SELECT * FROM events
+     WHERE status = 'pending_review' AND archived_at IS NULL
+     ORDER BY created_at DESC NULLS LAST;`
+  );
+  return rows.map(mapRowToEvent);
+}
+
 export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]> {
   await syncEventStatuses();
   const conditions: string[] = [];
@@ -589,7 +610,7 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
     ) VALUES (
       $1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11,
       $12, $13, $14, $15, $16, $17, $18, $19,
-      $20, $21, $22::jsonb, $23, $24,
+      $20, $21, $22, $23::jsonb, $24,
       $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
     )
     RETURNING *;
