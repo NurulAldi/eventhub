@@ -33,7 +33,8 @@ async function main() {
       `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = 'public' AND table_name IN (
-         'users', 'events', 'event_registrations', 'user_wishlists', 'notification_preferences', 'user_notifications'
+         'users', 'events', 'event_registrations', 'user_wishlists', 'notification_preferences',
+         'user_notifications', 'event_storage_assets'
        )
        ORDER BY table_name`
     );
@@ -45,6 +46,7 @@ async function main() {
       "user_wishlists",
       "notification_preferences",
       "user_notifications",
+      "event_storage_assets",
     ];
     const missingTables = requiredTables.filter((t) => !tableNames.has(t));
     if (missingTables.length > 0) {
@@ -52,7 +54,7 @@ async function main() {
         `Verifikasi skema gagal. Tabel belum ada: ${missingTables.join(", ")}. Tabel tersedia: ${Array.from(tableNames).join(", ") || "(tidak ada)"}`
       );
     }
-    console.log("✓ Seluruh tabel (users, events, registrations, wishlists, notifications) berhasil diinisialisasi.");
+    console.log("✓ Seluruh tabel inti dan aset storage event berhasil diinisialisasi.");
     console.log("Inisialisasi selesai tanpa error.");
     await getPool().end();
     process.exit(0);

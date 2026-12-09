@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
+import { registerStorageUpload } from "@/lib/services/storage-service";
 
 const maxFileSize = 5 * 1024 * 1024;
 const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 export async function POST(request: NextRequest) {
   try {
-    await requireUser();
+    const user = await requireUser();
     const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
     const bucket = process.env.SUPABASE_STORAGE_BUCKET || "event-images";
@@ -20,8 +21,12 @@ export async function POST(request: NextRequest) {
 
     const formData = await request.formData();
     const file = formData.get("file");
+    const purpose = formData.get("purpose");
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "Berkas gambar wajib dipilih." }, { status: 400 });
+    }
+    if (purpose !== "event" && purpose !== "profile") {
+      return NextResponse.json({ error: "Tujuan upload tidak valid." }, { status: 400 });
     }
     if (!allowedTypes.has(file.type)) {
       return NextResponse.json({ error: "Format gambar harus JPG, PNG, WEBP, atau GIF." }, { status: 400 });
@@ -50,6 +55,10 @@ export async function POST(request: NextRequest) {
       const responseText = await uploadResponse.text();
       console.error("[API_UPLOAD_IMAGE_ERROR]:", responseText);
       return NextResponse.json({ error: "Gagal mengunggah gambar ke Supabase Storage." }, { status: 502 });
+    }
+
+    if (purpose === "event") {
+      await registerStorageUpload(objectPath, user.id);
     }
 
     return NextResponse.json({

@@ -51,6 +51,7 @@ const withCurrentOption = (options: string[], value: string) =>
 async function uploadImage(file: File): Promise<string> {
   const body = new FormData();
   body.append("file", file);
+  body.append("purpose", "event");
   const response = await fetch("/api/uploads", { method: "POST", body });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Upload gambar gagal.");

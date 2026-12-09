@@ -129,6 +129,7 @@ export async function PATCH(
 
     const updated = await updateEvent(id, body as Partial<CreateEventDTO>, {
       allowRejected: user.role === "admin",
+      actorId: user.id,
     });
 
     if (!updated) {

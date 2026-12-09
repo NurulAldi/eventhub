@@ -81,6 +81,14 @@ export function getPool(): Pool {
     connectionString.includes("pooler.supabase.com") ||
     process.env.DB_SSL === "true";
   const sslCa = process.env.DB_SSL_CA?.replace(/\\n/g, "\n");
+  const sslRejectUnauthorized =
+    process.env.DB_SSL_REJECT_UNAUTHORIZED?.toLowerCase() !== "false";
+
+  if (isCloudOrSsl && !sslRejectUnauthorized) {
+    console.warn(
+      "[DATABASE_TLS_WARNING] TLS certificate verification is disabled. Prefer configuring DB_SSL_CA."
+    );
+  }
 
   const pool = new Pool({
     connectionString,
@@ -89,7 +97,7 @@ export function getPool(): Pool {
     connectionTimeoutMillis: 15000,
     ssl: isCloudOrSsl
       ? {
-          rejectUnauthorized: true,
+          rejectUnauthorized: sslRejectUnauthorized,
           ...(sslCa ? { ca: sslCa } : {}),
         }
       : undefined,

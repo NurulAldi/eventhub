@@ -92,6 +92,7 @@ async function runTests() {
         "user_wishlists",
         "notification_preferences",
         "user_notifications",
+        "event_storage_assets",
       ];
       const tableCheck = await query<{ table_name: string }>(
         `SELECT table_name
@@ -101,7 +102,7 @@ async function runTests() {
       );
       assert(
         tableCheck.length === requiredTables.length,
-        "Seluruh 6 tabel Week 5 tersedia di PostgreSQL Server (users, events, registrations, wishlists, preferences, notifications)"
+        "Seluruh tabel inti dan event_storage_assets tersedia di PostgreSQL Server"
       );
     } catch (err) {
       assert(false, "Koneksi database & skema server", String(err));
@@ -414,10 +415,25 @@ async function runTests() {
 
     // 3c. Pengujian Penghapusan Event Beserta Gambar Storage
     console.log("\n[3c] Pengujian Hapus Event & Gambar Storage");
+    const originalFetch = globalThis.fetch;
+    const originalStorageEnv = {
+      supabaseUrl: process.env.SUPABASE_URL,
+      publicSupabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+      serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      bucket: process.env.SUPABASE_STORAGE_BUCKET,
+    };
+    const storageDeleteRequests: string[][] = [];
+    process.env.SUPABASE_URL = "https://storage.example.test";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role";
+    process.env.SUPABASE_STORAGE_BUCKET = "event-images";
+    globalThis.fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { prefixes: string[] };
+      storageDeleteRequests.push(body.prefixes);
+      return new Response(null, { status: 200 });
+    };
+
     try {
-      const bucket = process.env.SUPABASE_STORAGE_BUCKET || "event-images";
-      const storageBase = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
-      const storagePrefix = `${storageBase}/storage/v1/object/public/${bucket}/`;
+      const storagePrefix = "https://storage.example.test/storage/v1/object/public/event-images/";
 
       // Hanya URL gambar dari bucket event yang boleh dihapus.
       assert(
@@ -432,7 +448,17 @@ async function runTests() {
         getStorageObjectPath(`${storagePrefix}events/contoh.png?v=1`) === "events/contoh.png",
         "Path objek storage diambil dari URL publik dengan benar"
       );
+      assert(
+        getStorageObjectPath(`${storagePrefix}events/%E0%A4%A`) === null,
+        "URL dengan encoding path tidak valid ditolak"
+      );
 
+      const ownedObjectPath = `events/${crypto.randomUUID()}.png`;
+      await query(
+        `INSERT INTO event_storage_assets (object_path, owner_user_id)
+         VALUES ($1, $2)`,
+        [ownedObjectPath, testUserId]
+      );
       const deletionEvent = await createEvent({
         title: "Test Event Hapus Gambar",
         description: "Deskripsi event uji penghapusan gambar storage.",
@@ -443,15 +469,85 @@ async function runTests() {
         longitude: 100.353183,
         category: "Seminar",
         organizer: "Panitia Uji Hapus",
-        image: "https://images.unsplash.com/photo-1515187029135-18ee286d815b?w=200",
+        image: `${storagePrefix}${ownedObjectPath}`,
         status: "active",
-      });
+        createdBy: testUserId,
+      }, testUserId);
+      createdTestIds.push(deletionEvent.id);
+      const ownedAsset = await queryOne<{ event_id: string | null }>(
+        "SELECT event_id FROM event_storage_assets WHERE object_path = $1",
+        [ownedObjectPath]
+      );
+      assert(ownedAsset?.event_id === deletionEvent.id, "Upload milik pembuat dikaitkan ke event");
+
+      const updatedObjectPath = `events/${crypto.randomUUID()}.png`;
+      await query(
+        `INSERT INTO event_storage_assets (object_path, owner_user_id)
+         VALUES ($1, $2)`,
+        [updatedObjectPath, testUserId]
+      );
+      await updateEvent(
+        deletionEvent.id,
+        { image: `${storagePrefix}${updatedObjectPath}` },
+        { actorId: testUserId }
+      );
+      const updatedAsset = await queryOne<{ event_id: string | null }>(
+        "SELECT event_id FROM event_storage_assets WHERE object_path = $1",
+        [updatedObjectPath]
+      );
+      assert(updatedAsset?.event_id === deletionEvent.id, "Asset unggahan pemilik dikaitkan saat gambar event diperbarui");
+
+      const foreignObjectPath = `events/${crypto.randomUUID()}.png`;
+      await query(
+        `INSERT INTO event_storage_assets (object_path, owner_user_id)
+         VALUES ($1, $2)`,
+        [foreignObjectPath, testUserId]
+      );
+      const foreignReferenceEvent = await createEvent({
+        title: "Test Event Referensi Gambar Asing",
+        description: "Event uji referensi object key milik user lain.",
+        date: "2027-12-02",
+        time: "09:00 - 12:00 WIB",
+        location: "Gedung Uji Asing",
+        latitude: -0.950505,
+        longitude: 100.353183,
+        category: "Seminar",
+        organizer: "Panitia Uji Asing",
+        image: `${storagePrefix}${foreignObjectPath}`,
+        status: "active",
+      }, testUser2Id);
+      createdTestIds.push(foreignReferenceEvent.id);
+      const foreignAsset = await queryOne<{ event_id: string | null }>(
+        "SELECT event_id FROM event_storage_assets WHERE object_path = $1",
+        [foreignObjectPath]
+      );
+      assert(foreignAsset?.event_id === null, "Event tidak dapat mengklaim upload milik user lain");
+      await deleteEvent(foreignReferenceEvent.id);
+      assert(storageDeleteRequests.length === 0, "Menghapus event dengan referensi asing tidak mengirim request hapus storage");
+
       const deleted = await deleteEvent(deletionEvent.id);
       assert(deleted, "deleteEvent menghapus event dari database");
       const remaining = await queryOne<{ id: string }>(`SELECT id FROM events WHERE id = $1`, [deletionEvent.id]);
       assert(!remaining, "Baris event benar-benar hilang setelah deleteEvent");
+      assert(
+        storageDeleteRequests.length === 1 &&
+          storageDeleteRequests[0].length === 2 &&
+          storageDeleteRequests[0].includes(ownedObjectPath) &&
+          storageDeleteRequests[0].includes(updatedObjectPath),
+        "Hanya object key yang terasosiasi dengan event yang dihapus dari storage"
+      );
     } catch (err) {
       assert(false, "Hapus event beserta gambar storage", String(err));
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalStorageEnv.supabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = originalStorageEnv.supabaseUrl;
+      if (originalStorageEnv.publicSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = originalStorageEnv.publicSupabaseUrl;
+      if (originalStorageEnv.serviceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = originalStorageEnv.serviceRoleKey;
+      if (originalStorageEnv.bucket === undefined) delete process.env.SUPABASE_STORAGE_BUCKET;
+      else process.env.SUPABASE_STORAGE_BUCKET = originalStorageEnv.bucket;
     }
 
     // 4. Pengujian Persistensi Registrasi Tiket Event (Target 14 November)

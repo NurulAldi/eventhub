@@ -3,12 +3,14 @@ import { up as addEventScheduleAndArchive } from "@/lib/migrations/001_event_sch
 import { up as addDurableJobsAndRateLimits } from "@/lib/migrations/002_durable_jobs_and_rate_limits";
 import { up as addEmailAttemptAudit } from "@/lib/migrations/003_email_attempt_audit";
 import { up as addPendingEmailChange } from "@/lib/migrations/004_pending_email_change";
+import { up as addEventStorageAssets } from "@/lib/migrations/005_event_storage_assets";
 
 const MIGRATIONS = [
   { version: "001_event_schedule_and_archive", up: addEventScheduleAndArchive },
   { version: "002_durable_jobs_and_rate_limits", up: addDurableJobsAndRateLimits },
   { version: "003_email_attempt_audit", up: addEmailAttemptAudit },
   { version: "004_pending_email_change", up: addPendingEmailChange },
+  { version: "005_event_storage_assets", up: addEventStorageAssets },
 ];
 
 const MIGRATION_LOCK_ID = 74_351_910_271;

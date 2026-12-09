@@ -376,6 +376,7 @@ export default function ProfilePage() {
     try {
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("purpose", "profile");
       const res = await fetch("/api/uploads", { method: "POST", body: formData });
       if (res.ok) {
         const data = await res.json();

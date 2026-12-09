@@ -4,7 +4,10 @@
  */
 
 import { getPool, query, queryOne } from "@/lib/db";
-import { deleteStorageObjects } from "@/lib/services/storage-service";
+import {
+  associateEventStorageAssets,
+  deleteStorageObjectPaths,
+} from "@/lib/services/storage-service";
 import { removeInactiveEventsFromWishlists } from "@/lib/services/wishlist-service";
 import { DescriptionBlock, Event, EventCategory, EventStatus, EventTimeZone } from "@/types";
 import {
@@ -106,6 +109,22 @@ export interface DatabaseEventRow {
   activated_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+function getEventImageUrls(
+  data: Pick<CreateEventDTO, "image" | "descriptionBlocks">
+): Array<string | null | undefined> {
+  return [
+    data.image,
+    ...(data.descriptionBlocks || [])
+      .filter((block) =>
+        block &&
+        typeof block === "object" &&
+        block.type === "image" &&
+        typeof block.content === "string"
+      )
+      .map((block) => block.content),
+  ];
 }
 
 /**
@@ -624,12 +643,30 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
     createdBy || null,
   ];
 
-  const row = await queryOne<DatabaseEventRow>(sql, params);
-  if (!row) {
-    throw new Error("Gagal menyimpan data event ke database.");
-  }
+  const client = await getPool().connect();
+  let transactionOpen = false;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const result = await client.query<DatabaseEventRow>(sql, params);
+    const row = result.rows[0];
+    if (!row) {
+      throw new Error("Gagal menyimpan data event ke database.");
+    }
 
-  return mapRowToEvent(row);
+    if (createdBy) {
+      await associateEventStorageAssets(client, id, createdBy, getEventImageUrls(data));
+    }
+
+    await client.query("COMMIT");
+    transactionOpen = false;
+    return mapRowToEvent(row);
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -638,7 +675,7 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
 export async function updateEvent(
   id: string,
   data: Partial<CreateEventDTO>,
-  options: { allowRejected?: boolean } = {}
+  options: { allowRejected?: boolean; actorId?: string } = {}
 ): Promise<Event | null> {
   if (!id) throw new Error("ID event diperlukan untuk pembaruan.");
 
@@ -874,8 +911,37 @@ export async function updateEvent(
     RETURNING *;
   `;
 
-  const updatedRow = await queryOne<DatabaseEventRow>(sql, params);
-  if (!updatedRow) return null;
+  const client = await getPool().connect();
+  let transactionOpen = false;
+  let updatedRow: DatabaseEventRow | undefined;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const result = await client.query<DatabaseEventRow>(sql, params);
+    updatedRow = result.rows[0];
+    if (!updatedRow) {
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return null;
+    }
+
+    if (options.actorId) {
+      await associateEventStorageAssets(
+        client,
+        id,
+        options.actorId,
+        getEventImageUrls(eventData)
+      );
+    }
+
+    await client.query("COMMIT");
+    transactionOpen = false;
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 
   // Event yang berubah dari aktif menjadi status lain (misalnya pending_review
   // setelah pengajuan diperbaiki) harus hilang dari wishlist pengguna.
@@ -916,16 +982,15 @@ export async function deleteEvent(id: string): Promise<boolean> {
 
   const client = await getPool().connect();
   let transactionOpen = false;
-  let existing: { image: string | null; description_blocks: unknown } | undefined;
+  let storageObjectPaths: string[] = [];
   try {
     await client.query("BEGIN");
     transactionOpen = true;
-    const eventResult = await client.query<{ image: string | null; description_blocks: unknown }>(
-      `SELECT image, description_blocks FROM events WHERE id = $1 FOR UPDATE`,
+    const eventResult = await client.query<{ id: string }>(
+      `SELECT id FROM events WHERE id = $1 FOR UPDATE`,
       [id]
     );
-    existing = eventResult.rows[0];
-    if (!existing) {
+    if (!eventResult.rows[0]) {
       await client.query("COMMIT");
       transactionOpen = false;
       return false;
@@ -941,6 +1006,11 @@ export async function deleteEvent(id: string): Promise<boolean> {
       throw new EventDeletionConflictError();
     }
 
+    const assetsResult = await client.query<{ object_path: string }>(
+      `DELETE FROM event_storage_assets WHERE event_id = $1 RETURNING object_path`,
+      [id]
+    );
+    storageObjectPaths = assetsResult.rows.map((asset) => asset.object_path);
     await client.query("DELETE FROM events WHERE id = $1", [id]);
     await client.query("COMMIT");
     transactionOpen = false;
@@ -951,17 +1021,8 @@ export async function deleteEvent(id: string): Promise<boolean> {
     client.release();
   }
 
-  // Hapus gambar setelah baris database hilang; kegagalan storage tidak membatalkan
-  // penghapusan event, tetapi dicatat di log oleh deleteStorageObjects.
-  if (existing) {
-    const blocks = Array.isArray(existing.description_blocks)
-      ? (existing.description_blocks as DescriptionBlock[])
-      : [];
-    const descriptionImages = blocks
-      .filter((block) => block.type === "image")
-      .map((block) => block.content);
-    await deleteStorageObjects([existing.image, ...descriptionImages]);
-  }
+  // Target storage berasal dari relasi aset event, bukan URL yang disimpan pada event.
+  await deleteStorageObjectPaths(storageObjectPaths);
 
   return true;
 }
