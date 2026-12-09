@@ -80,13 +80,19 @@ export function getPool(): Pool {
     connectionString.includes("supabase.com") ||
     connectionString.includes("pooler.supabase.com") ||
     process.env.DB_SSL === "true";
+  const sslCa = process.env.DB_SSL_CA?.replace(/\\n/g, "\n");
 
   const pool = new Pool({
     connectionString,
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000,
-    ssl: isCloudOrSsl ? { rejectUnauthorized: false } : undefined,
+    ssl: isCloudOrSsl
+      ? {
+          rejectUnauthorized: true,
+          ...(sslCa ? { ca: sslCa } : {}),
+        }
+      : undefined,
   });
 
   pool.on("error", (err) => {
@@ -192,6 +198,12 @@ export async function initSchema(): Promise<void> {
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE;`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_token_hash TEXT;`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP WITH TIME ZONE;`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_email VARCHAR(255);`);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_pending_email_unique
+      ON users (LOWER(pending_email))
+      WHERE pending_email IS NOT NULL;
+    `);
     await client.query(`ALTER TABLE users ALTER COLUMN university DROP NOT NULL;`);
     await client.query(`UPDATE users SET university = NULL WHERE role = 'admin';`);
     await client.query(`

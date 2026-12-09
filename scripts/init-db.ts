@@ -5,6 +5,7 @@
  */
 
 import { initSchema, query, testConnection, getDatabaseUrl, getPool } from "../lib/db";
+import { runMigrations } from "../lib/migrations";
 
 async function main() {
   console.log("=========================================");
@@ -26,6 +27,8 @@ async function main() {
 
     console.log("Membuat skema tabel dan indeks PostgreSQL...");
     await initSchema();
+    console.log("Menerapkan migration berversi...");
+    await runMigrations();
     const tables = await query<{ table_name: string }>(
       `SELECT table_name
        FROM information_schema.tables

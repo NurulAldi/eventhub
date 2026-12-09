@@ -1,6 +1,7 @@
 import { getPool, query, queryOne } from "@/lib/db";
 import { Event, RegisteredEvent } from "@/types";
 import { mapRowToEvent, DatabaseEventRow, syncEventStatuses } from "./event-service";
+import { getEventLocalDateEndExclusive } from "@/lib/event-time";
 
 export class RegistrationError extends Error {
   statusCode: number;
@@ -27,16 +28,6 @@ interface UserRow {
   email: string;
   role: string;
   is_active: boolean;
-}
-
-function parseDateOnly(dateStr: string): Date | null {
-  if (!dateStr) return null;
-  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) {
-    const parsed = new Date(dateStr);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 }
 
 /**
@@ -87,9 +78,16 @@ export async function registerUserForEvent(
     }
 
     const event = mapRowToEvent(eventRow);
-
     if (event.eventType === "information") {
       throw new RegistrationError("Informasi ini tidak menyediakan pendaftaran.", 400);
+    }
+
+    if (
+      eventRow.archived_at ||
+      !eventRow.event_ends_at ||
+      new Date(eventRow.event_ends_at).getTime() <= Date.now()
+    ) {
+      throw new RegistrationError("Pendaftaran event ini sudah ditutup.", 400);
     }
 
     // 3. Validasi status event
@@ -100,39 +98,27 @@ export async function registerUserForEvent(
       );
     }
 
-    // 4. Validasi tanggal pelaksanaan event
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const eventDate = parseDateOnly(event.date);
-    if (eventDate) {
-      eventDate.setHours(0, 0, 0, 0);
-      if (eventDate < today) {
+    // 4. Validasi deadline pendaftaran hingga akhir hari di zona waktu event
+    if (event.registrationDeadline) {
+      let deadlineEnd: Date;
+      try {
+        deadlineEnd = getEventLocalDateEndExclusive(
+          event.registrationDeadline,
+          event.timeZone || "Asia/Jakarta"
+        );
+      } catch {
+        throw new RegistrationError("Batas waktu pendaftaran event tidak valid.", 400);
+      }
+      if (Date.now() >= deadlineEnd.getTime()) {
         throw new RegistrationError(
-          "Event sudah berakhir, pendaftaran telah ditutup.",
+          "Batas waktu pendaftaran untuk event ini telah berakhir.",
           400
         );
       }
     }
 
-    // 5. Validasi deadline pendaftaran jika tersedia
-    if (event.registrationDeadline) {
-      const deadline = parseDateOnly(event.registrationDeadline);
-      if (deadline) {
-        deadline.setHours(23, 59, 59, 999);
-        if (new Date() > deadline) {
-          throw new RegistrationError(
-            "Batas waktu pendaftaran untuk event ini telah berakhir.",
-            400
-          );
-        }
-      }
-    }
-
     // 6. Validasi pemilik event (penyelenggara tidak boleh mendaftar ke event sendiri)
-    const isCreator =
-      Boolean(event.createdBy && event.createdBy === userId) ||
-      event.organizer.trim().toLowerCase() === user.name.trim().toLowerCase();
+    const isCreator = event.createdBy === userId;
 
     if (isCreator) {
       throw new RegistrationError(

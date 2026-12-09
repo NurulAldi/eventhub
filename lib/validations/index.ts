@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EVENT_TIME_ZONES } from "@/lib/event-time";
 
 /**
  * Format error Zod menjadi pesan ringkas dalam Bahasa Indonesia
@@ -116,6 +117,7 @@ export const createEventSchema = z.object({
     .string()
     .trim()
     .min(1, { message: "Tanggal event wajib diisi." }),
+  timeZone: z.enum(EVENT_TIME_ZONES).default("Asia/Jakarta"),
   durationDays: z
     .number()
     .int()
@@ -176,6 +178,7 @@ const updateEventFields = {
   description: createEventSchema.shape.description,
   category: createEventSchema.shape.category,
   date: createEventSchema.shape.date,
+  timeZone: z.enum(EVENT_TIME_ZONES),
   durationDays: z.number().int().min(1, { message: "Durasi event minimal 1 hari." }),
   time: createEventSchema.shape.time,
   location: createEventSchema.shape.location,

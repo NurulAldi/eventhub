@@ -9,7 +9,7 @@ export async function POST(request: NextRequest) {
   try {
     // 1. Rate limiting: Maksimal 5 percobaan pendaftaran per menit per IP
     const clientIp = getClientIp(request);
-    const rateLimit = checkRateLimit(`auth:register:${clientIp}`, 5, 60_000);
+    const rateLimit = await checkRateLimit(`auth:register:${clientIp}`, 5, 60_000);
     if (!rateLimit.success) {
       return createRateLimitErrorResponse(rateLimit);
     }

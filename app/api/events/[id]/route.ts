@@ -4,10 +4,18 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { getEventById, updateEvent, deleteEvent, type CreateEventDTO } from "@/lib/services/event-service";
+import {
+  EventDeletionConflictError,
+  getEventById,
+  getVisibleEventById,
+  updateEvent,
+  deleteEvent,
+  type CreateEventDTO,
+} from "@/lib/services/event-service";
 import { registerUserForEvent, RegistrationError } from "@/lib/services/registration-service";
-import { authErrorResponse, requireAdmin, requireUser } from "@/lib/auth";
+import { authErrorResponse, getCurrentUser, requireAdmin, requireUser } from "@/lib/auth";
 import { updateEventSchema, registerTicketSchema, formatZodError } from "@/lib/validations";
+import { getEventSubmissionWindowError } from "@/lib/event-time";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -27,7 +35,8 @@ export async function GET(
       );
     }
 
-    const event = await getEventById(id);
+    const viewer = await getCurrentUser();
+    const event = await getVisibleEventById(id, viewer?.id, viewer?.role === "admin");
 
     if (!event) {
       return NextResponse.json(
@@ -85,11 +94,34 @@ export async function PATCH(
 
     if (user.role === "user") {
       const existing = await getEventById(id);
-      if (!existing || existing.organizer.trim().toLowerCase() !== user.name.trim().toLowerCase()) {
+      if (!existing || existing.createdBy !== user.id) {
         return NextResponse.json(
           { error: "Anda hanya dapat mengubah pengajuan event milik sendiri." },
           { status: 403 }
         );
+      }
+      if (existing.archivedAt) {
+        return NextResponse.json(
+          { error: "Event yang telah diarsipkan tidak dapat diedit." },
+          { status: 409 }
+        );
+      }
+
+      const scheduleChanged =
+        body.date !== undefined ||
+        body.time !== undefined ||
+        body.durationDays !== undefined ||
+        body.timeZone !== undefined;
+      if (scheduleChanged && (body.eventType ?? existing.eventType) !== "information") {
+        const scheduleError = getEventSubmissionWindowError(
+          body.date ?? existing.date,
+          body.durationDays ?? existing.durationDays ?? 1,
+          body.time ?? existing.time,
+          body.timeZone ?? existing.timeZone ?? "Asia/Jakarta"
+        );
+        if (scheduleError) {
+          return NextResponse.json({ error: scheduleError }, { status: 400 });
+        }
       }
 
       body.status = "pending_review";
@@ -218,6 +250,9 @@ export async function DELETE(
       { status: 200 }
     );
   } catch (error) {
+    if (error instanceof EventDeletionConflictError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error("[API_DELETE_EVENT_ERROR]:", error);
     const authError = authErrorResponse(error);
     if (authError) return NextResponse.json({ error: authError.error }, { status: authError.status });

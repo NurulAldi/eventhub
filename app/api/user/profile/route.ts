@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { queryOne } from "@/lib/db";
 import { authErrorResponse, requireUser, type AuthUser } from "@/lib/auth";
 import { updateProfileSchema, formatZodError } from "@/lib/validations";
+import { createEmailVerificationToken, sendVerificationEmail } from "@/lib/email-verification";
+import { checkRateLimit, createRateLimitErrorResponse } from "@/lib/rate-limit";
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -22,6 +24,7 @@ export async function PATCH(request: NextRequest) {
 
     const body = validation.data;
     const name = body.name ?? currentUser.name;
+    const emailProvided = body.email !== undefined;
     const email = body.email ?? currentUser.email;
     const university = body.university !== undefined ? body.university : currentUser.university || null;
     const avatarUrl = body.avatarUrl !== undefined ? body.avatarUrl : currentUser.avatarUrl || null;
@@ -35,34 +38,72 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Format email tidak valid." }, { status: 400 });
     }
 
-    // Periksa apakah email diubah dan sudah dipakai akun lain
-    if (email !== currentUser.email) {
+    const emailChanged = emailProvided && email !== currentUser.email;
+    const verification = emailChanged ? createEmailVerificationToken() : null;
+
+    if (emailChanged) {
+      const rateLimit = await checkRateLimit(`profile:email-change:${currentUser.id}`, 3, 60_000);
+      if (!rateLimit.success) {
+        return createRateLimitErrorResponse(rateLimit);
+      }
+
       const conflict = await queryOne<{ id: string }>(
-        "SELECT id FROM users WHERE email = $1 AND id != $2",
+        `SELECT id
+         FROM users
+         WHERE id != $2
+           AND (LOWER(email) = $1 OR LOWER(pending_email) = $1)
+         LIMIT 1`,
         [email, currentUser.id]
       );
       if (conflict) {
-        return NextResponse.json({ error: "Email tersebut sudah digunakan oleh akun lain." }, { status: 409 });
+        return NextResponse.json({ error: "Email tersebut sudah digunakan atau sedang menunggu verifikasi." }, { status: 409 });
       }
     }
 
     const updatedUser = await queryOne<AuthUser>(
       `UPDATE users
        SET name = $1,
-           email = $2,
+           pending_email = CASE WHEN $6 THEN CASE WHEN $7 THEN $2 ELSE NULL END ELSE pending_email END,
+           email_verification_token_hash = CASE WHEN $6 THEN CASE WHEN $7 THEN $8 ELSE NULL END ELSE email_verification_token_hash END,
+           email_verification_expires_at = CASE WHEN $6 THEN CASE WHEN $7 THEN $9 ELSE NULL END ELSE email_verification_expires_at END,
            avatar_url = $3,
            university = $4,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $5
        RETURNING id, name, email, university, avatar_url AS "avatarUrl", role`,
-      [name, email, avatarUrl, university, currentUser.id]
+      [
+        name,
+        email,
+        avatarUrl,
+        university,
+        currentUser.id,
+        emailProvided,
+        emailChanged,
+        verification?.tokenHash ?? null,
+        verification?.expiresAt ?? null,
+      ]
     );
 
     if (!updatedUser) {
       return NextResponse.json({ error: "Gagal memperbarui profil pengguna." }, { status: 500 });
     }
 
-    return NextResponse.json(updatedUser, { status: 200 });
+    if (emailChanged && verification) {
+      try {
+        await sendVerificationEmail(email, name, verification.token);
+      } catch (error) {
+        console.error("[API_USER_PROFILE_EMAIL_VERIFICATION_ERROR]:", error);
+        return NextResponse.json(
+          { error: "Profil tersimpan, tetapi tautan verifikasi email gagal dikirim. Silakan coba lagi." },
+          { status: 503 }
+        );
+      }
+    }
+
+    return NextResponse.json(
+      { ...updatedUser, emailChangePending: emailChanged },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("[API_USER_PROFILE_PATCH_ERROR]:", error);
     const authError = authErrorResponse(error);

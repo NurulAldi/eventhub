@@ -29,7 +29,7 @@ export async function removeInactiveEventsFromWishlists(eventIds?: string[]): Pr
     `DELETE FROM user_wishlists w
      USING events e
      WHERE w.event_id = e.id
-       AND e.status NOT IN (${activeStatusList})
+       AND (e.status NOT IN (${activeStatusList}) OR e.archived_at IS NOT NULL)
        ${filter}
      RETURNING w.event_id`,
     params
@@ -43,7 +43,13 @@ export async function removeInactiveEventsFromWishlists(eventIds?: string[]): Pr
 export async function getUserWishlistEventIds(userId: string): Promise<string[]> {
   if (!userId) return [];
   const rows = await query<{ event_id: string }>(
-    `SELECT event_id FROM user_wishlists WHERE user_id = $1 ORDER BY created_at DESC`,
+    `SELECT w.event_id
+     FROM user_wishlists w
+     JOIN events e ON e.id = w.event_id
+     WHERE w.user_id = $1
+       AND e.archived_at IS NULL
+       AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
+     ORDER BY w.created_at DESC`,
     [userId]
   );
   return rows.map((r) => r.event_id);
@@ -60,6 +66,8 @@ export async function getUserWishlistEvents(userId: string): Promise<Event[]> {
     FROM user_wishlists w
     JOIN events e ON w.event_id = e.id
     WHERE w.user_id = $1
+      AND e.archived_at IS NULL
+      AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
     ORDER BY w.created_at DESC;
   `;
   const rows = await query<DatabaseEventRow>(sql, [userId]);
@@ -72,7 +80,12 @@ export async function getUserWishlistEvents(userId: string): Promise<Event[]> {
 export async function isEventInWishlist(userId: string, eventId: string): Promise<boolean> {
   if (!userId || !eventId) return false;
   const row = await queryOne<{ user_id: string }>(
-    `SELECT user_id FROM user_wishlists WHERE user_id = $1 AND event_id = $2`,
+    `SELECT w.user_id
+     FROM user_wishlists w
+     JOIN events e ON e.id = w.event_id
+     WHERE w.user_id = $1 AND w.event_id = $2
+       AND e.archived_at IS NULL
+       AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')`,
     [userId, eventId]
   );
   return !!row;
@@ -89,8 +102,14 @@ export async function toggleUserWishlist(
   if (!eventId) throw new Error("ID event wajib diisi.");
 
   // Pastikan event ada di database
-  const event = await queryOne<{ id: string; status: string }>(
-    `SELECT id, status FROM events WHERE id = $1`,
+  const event = await queryOne<{
+    id: string;
+    status: string;
+    event_type: string;
+    event_ends_at: Date | string | null;
+    archived_at: Date | string | null;
+  }>(
+    `SELECT id, status, event_type, event_ends_at, archived_at FROM events WHERE id = $1`,
     [eventId]
   );
   if (!event) {
@@ -110,7 +129,12 @@ export async function toggleUserWishlist(
     return { isInWishlist: false };
   } else {
     // Event yang tidak aktif tidak boleh masuk wishlist.
-    if (!ACTIVE_WISHLIST_EVENT_STATUSES.includes(event.status as (typeof ACTIVE_WISHLIST_EVENT_STATUSES)[number])) {
+    if (
+      event.archived_at ||
+      (event.event_type !== "information" &&
+        (!event.event_ends_at || new Date(event.event_ends_at).getTime() <= Date.now() - 7 * 24 * 60 * 60 * 1000)) ||
+      !ACTIVE_WISHLIST_EVENT_STATUSES.includes(event.status as (typeof ACTIVE_WISHLIST_EVENT_STATUSES)[number])
+    ) {
       throw new Error("Event ini tidak aktif sehingga tidak dapat disimpan ke wishlist.");
     }
     await query(
@@ -130,11 +154,16 @@ export async function addToUserWishlist(userId: string, eventId: string): Promis
   if (!userId || !eventId) return false;
   const res = await query(
     `INSERT INTO user_wishlists (user_id, event_id)
-     VALUES ($1, $2)
+     SELECT $1, id
+     FROM events
+     WHERE id = $2
+       AND archived_at IS NULL
+       AND status IN (${activeStatusList})
+       AND (event_type = 'information' OR event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
      ON CONFLICT (user_id, event_id) DO NOTHING`,
     [userId, eventId]
   );
-  return res !== null;
+  return res.length > 0;
 }
 
 /**

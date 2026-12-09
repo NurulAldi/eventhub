@@ -419,6 +419,7 @@ export default function ProfilePage() {
         finalAvatarUrl = null;
       }
 
+      const emailChanged = editEmail.trim().toLowerCase() !== authUser.email.toLowerCase();
       await updateProfile({
         name: editName.trim(),
         email: editEmail.trim(),
@@ -426,7 +427,11 @@ export default function ProfilePage() {
         avatarUrl: finalAvatarUrl,
       });
 
-      setProfileSuccess("Profil berhasil diperbarui!");
+      setProfileSuccess(
+        emailChanged
+          ? `Profil diperbarui. Tautan verifikasi telah dikirim ke ${editEmail.trim()}; email akun akan berubah setelah diverifikasi.`
+          : "Profil berhasil diperbarui!"
+      );
       setTimeout(() => {
         setProfileSuccess(null);
         setIsEditModalOpen(false);

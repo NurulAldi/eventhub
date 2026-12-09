@@ -3,10 +3,14 @@
  * Memisahkan logika bisnis, validasi, dan akses data database dari API Route Handlers.
  */
 
-import { query, queryOne } from "@/lib/db";
+import { getPool, query, queryOne } from "@/lib/db";
 import { deleteStorageObjects } from "@/lib/services/storage-service";
 import { removeInactiveEventsFromWishlists } from "@/lib/services/wishlist-service";
-import { DescriptionBlock, Event, EventCategory, EventStatus } from "@/types";
+import { DescriptionBlock, Event, EventCategory, EventStatus, EventTimeZone } from "@/types";
+import {
+  getEventScheduleTimestamps,
+  type EventTimeZone as SupportedEventTimeZone,
+} from "@/lib/event-time";
 
 export interface EventFilters {
   category?: string;
@@ -15,6 +19,13 @@ export interface EventFilters {
   location?: "semua" | "online" | "offline" | string;
   status?: string;
   sortBy?: "terbaru" | "populer" | "deadline-terdekat" | "harga-rendah" | string;
+}
+
+export class EventDeletionConflictError extends Error {
+  constructor() {
+    super("Event tidak dapat dihapus karena sudah memiliki pendaftaran atau tiket.");
+    this.name = "EventDeletionConflictError";
+  }
 }
 
 export interface CreateEventDTO {
@@ -26,6 +37,7 @@ export interface CreateEventDTO {
   date: string;
   durationDays?: number;
   time?: string;
+  timeZone?: EventTimeZone;
   location: string;
   latitude?: number;
   longitude?: number;
@@ -62,6 +74,10 @@ export interface DatabaseEventRow {
   date: string;
   duration_days?: number | null;
   time: string | null;
+  time_zone?: string | null;
+  event_starts_at?: Date | string | null;
+  event_ends_at?: Date | string | null;
+  archived_at?: Date | string | null;
   location: string;
   latitude?: number | null;
   longitude?: number | null;
@@ -130,6 +146,10 @@ export function mapRowToEvent(row: DatabaseEventRow): Event {
     date: row.date,
     durationDays: row.duration_days !== null && row.duration_days !== undefined ? Number(row.duration_days) : 1,
     time: row.time || undefined,
+    timeZone: (row.time_zone || "Asia/Jakarta") as EventTimeZone,
+    eventStartsAt: row.event_starts_at ? new Date(row.event_starts_at).toISOString() : undefined,
+    eventEndsAt: row.event_ends_at ? new Date(row.event_ends_at).toISOString() : undefined,
+    archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : undefined,
     location: row.location,
     latitude: row.latitude != null ? Number(row.latitude) : undefined,
     longitude: row.longitude != null ? Number(row.longitude) : undefined,
@@ -172,7 +192,7 @@ export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = fal
   };
   const parseTimeRange = (value: string | undefined) => {
     if (!value) return null;
-    const match = value.match(/^([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)(?:\s*WIB)?$/);
+    const match = value.match(/^([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)(?:\s*(?:WIB|WITA|WIT))?$/);
     if (!match) return null;
     if (Number(match[2]) % 5 !== 0 || Number(match[4]) % 5 !== 0) return null;
     return {
@@ -271,6 +291,19 @@ export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = fal
     errors.push("Deadline pendaftaran harus sebelum tanggal pelaksanaan.");
   }
 
+  if (!isInformation && data.date !== undefined) {
+    try {
+      getEventScheduleTimestamps(
+        data.date,
+        data.durationDays ?? 1,
+        data.time,
+        data.timeZone ?? "Asia/Jakarta"
+      );
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Jadwal event tidak valid.");
+    }
+  }
+
   if (!isInformation && data.time !== undefined) {
     const timeRange = parseTimeRange(data.time);
     if (!timeRange) {
@@ -291,27 +324,24 @@ export async function syncEventStatuses(): Promise<void> {
     UPDATE events
     SET
       status = CASE
-        WHEN registration_deadline ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          WHEN registration_deadline ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
           AND registered_count = 0
-          AND CURRENT_DATE > (registration_deadline::date + 1)
+            AND ((registration_deadline::date + 1)::timestamp AT TIME ZONE time_zone) <= CURRENT_TIMESTAMP
           THEN 'cancelled'
-        WHEN date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND CURRENT_DATE > (date::date + GREATEST(duration_days, 1) - 1)
+        WHEN event_ends_at IS NOT NULL
+          AND event_ends_at <= CURRENT_TIMESTAMP
           THEN 'completed'
         ELSE status
       END,
       updated_at = CURRENT_TIMESTAMP
-    WHERE status = 'active'
+    WHERE status IN ('active', 'published') AND event_type = 'event' AND archived_at IS NULL
       AND (
         (
           registration_deadline ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
           AND registered_count = 0
-          AND CURRENT_DATE > (registration_deadline::date + 1)
+          AND ((registration_deadline::date + 1)::timestamp AT TIME ZONE time_zone) <= CURRENT_TIMESTAMP
         )
-        OR (
-          date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          AND CURRENT_DATE > (date::date + GREATEST(duration_days, 1) - 1)
-        )
+        OR (event_ends_at IS NOT NULL AND event_ends_at <= CURRENT_TIMESTAMP)
       );
   `);
 
@@ -379,27 +409,32 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
   }
 
   // Clause WHERE
-  const publicStatusClause = "status IN ('active', 'published', 'completed', 'cancelled')";
+  const publicStatusClause = `archived_at IS NULL
+    AND status IN ('active', 'published', 'completed', 'cancelled')
+    AND (
+      event_type = 'information'
+      OR (
+        event_ends_at IS NOT NULL
+        AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+      )
+    )`;
   const deadlineStatusClause = `event_type = 'event'
+    AND archived_at IS NULL
+    AND event_ends_at IS NOT NULL
+    AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
     AND status IN ('active', 'published')
     AND (
       CASE
         WHEN registration_deadline IS NULL THEN TRUE
         WHEN registration_deadline ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-          THEN registration_deadline::date >= CURRENT_DATE
+          THEN ((registration_deadline::date + 1)::timestamp AT TIME ZONE time_zone) > CURRENT_TIMESTAMP
         ELSE TRUE
       END
     )`;
   const baseStatusClause = filters.sortBy === "deadline-terdekat"
     ? deadlineStatusClause
     : publicStatusClause;
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-  const defaultPublicStatusClause = filters.status === undefined
-    ? `WHERE ${baseStatusClause}`
-    : "";
-  const combinedWhereClause = whereClause
-    ? `${whereClause} AND ${baseStatusClause}`
-    : defaultPublicStatusClause;
+  const combinedWhereClause = `WHERE ${[...conditions, baseStatusClause].join(" AND ")}`;
 
   // Sorting
   const openStatusFirst = "CASE WHEN status IN ('active', 'published') THEN 0 ELSE 1 END ASC";
@@ -440,6 +475,56 @@ export async function getEventById(id: string): Promise<Event | null> {
   return row ? mapRowToEvent(row) : null;
 }
 
+export async function getVisibleEventById(
+  id: string,
+  viewerId?: string,
+  isAdmin = false
+): Promise<Event | null> {
+  if (!id || typeof id !== "string") return null;
+
+  await syncEventStatuses();
+  if (isAdmin) return getEventById(id);
+
+  const row = viewerId
+    ? await queryOne<DatabaseEventRow>(
+        `SELECT * FROM events
+         WHERE id = $1
+           AND (
+             created_by = $2
+             OR (
+               archived_at IS NULL
+               AND status IN ('active', 'published', 'completed', 'cancelled')
+               AND (
+                 event_type = 'information'
+                 OR (
+                   event_ends_at IS NOT NULL
+                   AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+                 )
+               )
+             )
+           )
+         LIMIT 1`,
+        [id, viewerId]
+      )
+    : await queryOne<DatabaseEventRow>(
+        `SELECT * FROM events
+         WHERE id = $1
+           AND archived_at IS NULL
+           AND status IN ('active', 'published', 'completed', 'cancelled')
+           AND (
+             event_type = 'information'
+             OR (
+               event_ends_at IS NOT NULL
+               AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+             )
+           )
+         LIMIT 1`,
+        [id]
+      );
+
+  return row ? mapRowToEvent(row) : null;
+}
+
 /**
  * Membuat event baru di database
  */
@@ -475,21 +560,31 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
 
   const sql = `
     INSERT INTO events (
-      id, title, description, description_blocks, date, duration_days, time, location,
+      id, title, description, description_blocks, date, duration_days, time, time_zone,
+      event_starts_at, event_ends_at, location,
       latitude, longitude, event_mode,
       category, image, price, organizer, quota, event_type,
       registered_count, status, requirements, contact_pic, is_popular,
       organizer_type, institution, organizer_contact, registration_deadline, registration_url,
       purpose, target_participants, speakers, facilities, rejection_reason, created_by
     ) VALUES (
-      $1, $2, $3, $4::jsonb, $5, $6, $7, $8,
-      $9, $10, $11, $12, $13, $14, $15, $16,
-      $17, $18, $19, $20::jsonb, $21, $22,
-      $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33
+      $1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11,
+      $12, $13, $14, $15, $16, $17, $18, $19,
+      $20, $21, $22::jsonb, $23, $24,
+      $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
     )
     RETURNING *;
   `;
 
+  const timeZone = (eventData.timeZone || "Asia/Jakarta") as SupportedEventTimeZone;
+  const schedule = eventData.eventType === "information"
+    ? null
+    : getEventScheduleTimestamps(
+        eventData.date,
+        eventData.durationDays ?? 1,
+        eventData.time,
+        timeZone
+      );
   const params = [
     id,
     data.title.trim(),
@@ -498,6 +593,9 @@ export async function createEvent(data: CreateEventDTO, createdBy?: string): Pro
     data.date.trim(),
     data.durationDays !== undefined ? Math.max(1, Math.floor(Number(data.durationDays))) : 1,
     eventData.time ? eventData.time.trim() : null,
+    timeZone,
+    schedule?.startsAt ?? null,
+    schedule?.endsAt ?? null,
     (eventData.location || (eventData.eventMode === "online" ? "Online" : "")).trim(),
     eventData.latitude ?? null,
     eventData.longitude ?? null,
@@ -574,6 +672,8 @@ export async function updateEvent(
   const mergedSchedule = {
     eventType: eventData.eventType ?? existing.eventType ?? "event",
     date: eventData.date ?? existing.date,
+    durationDays: eventData.durationDays ?? existing.durationDays,
+    timeZone: eventData.timeZone ?? existing.timeZone ?? "Asia/Jakarta",
     registrationDeadline: isInformation
       ? undefined
       : eventData.registrationDeadline ?? existing.registrationDeadline,
@@ -626,6 +726,11 @@ export async function updateEvent(
   if (eventData.time !== undefined) {
     updates.push(`time = $${paramIndex++}`);
     params.push(eventData.time ? eventData.time.trim() : null);
+  }
+
+  if (eventData.timeZone !== undefined) {
+    updates.push(`time_zone = $${paramIndex++}`);
+    params.push(eventData.timeZone);
   }
 
   if (eventData.location !== undefined) {
@@ -736,6 +841,29 @@ export async function updateEvent(
     return existing;
   }
 
+  const scheduleChanged =
+    eventData.eventType !== undefined ||
+    eventData.date !== undefined ||
+    eventData.durationDays !== undefined ||
+    eventData.time !== undefined ||
+    eventData.timeZone !== undefined;
+
+  if ((eventData.eventType ?? existing.eventType) === "information") {
+    updates.push(`event_starts_at = NULL`);
+    updates.push(`event_ends_at = NULL`);
+  } else if (scheduleChanged) {
+    const schedule = getEventScheduleTimestamps(
+      mergedSchedule.date,
+      mergedSchedule.durationDays ?? 1,
+      mergedSchedule.time,
+      mergedSchedule.timeZone ?? "Asia/Jakarta"
+    );
+    updates.push(`event_starts_at = $${paramIndex++}`);
+    params.push(schedule.startsAt);
+    updates.push(`event_ends_at = $${paramIndex++}`);
+    params.push(schedule.endsAt);
+  }
+
   updates.push(`updated_at = CURRENT_TIMESTAMP`);
   params.push(id);
 
@@ -771,6 +899,8 @@ export async function registerEvent(id: string): Promise<Event | null> {
         updated_at = CURRENT_TIMESTAMP
     WHERE id = $1
       AND status = 'active'
+      AND archived_at IS NULL
+      AND event_ends_at > CURRENT_TIMESTAMP
       AND registered_count < quota
     RETURNING *;
   `;
@@ -779,19 +909,47 @@ export async function registerEvent(id: string): Promise<Event | null> {
 }
 
 /**
- * Menghapus event berdasarkan ID beserta gambar event di Supabase Storage.
+ * Menghapus event yang belum memiliki pendaftaran/tiket beserta gambar terkait.
  */
 export async function deleteEvent(id: string): Promise<boolean> {
   if (!id) return false;
 
-  const existing = await queryOne<{ image: string | null; description_blocks: unknown }>(
-    `SELECT image, description_blocks FROM events WHERE id = $1 LIMIT 1;`,
-    [id]
-  );
-  const sql = `DELETE FROM events WHERE id = $1 RETURNING id;`;
-  const deleted = await queryOne<{ id: string }>(sql, [id]);
+  const client = await getPool().connect();
+  let transactionOpen = false;
+  let existing: { image: string | null; description_blocks: unknown } | undefined;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const eventResult = await client.query<{ image: string | null; description_blocks: unknown }>(
+      `SELECT image, description_blocks FROM events WHERE id = $1 FOR UPDATE`,
+      [id]
+    );
+    existing = eventResult.rows[0];
+    if (!existing) {
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return false;
+    }
 
-  if (!deleted) return false;
+    const registrationResult = await client.query<{ exists: boolean }>(
+      `SELECT EXISTS(
+         SELECT 1 FROM event_registrations WHERE event_id = $1
+       ) AS exists`,
+      [id]
+    );
+    if (registrationResult.rows[0]?.exists) {
+      throw new EventDeletionConflictError();
+    }
+
+    await client.query("DELETE FROM events WHERE id = $1", [id]);
+    await client.query("COMMIT");
+    transactionOpen = false;
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 
   // Hapus gambar setelah baris database hilang; kegagalan storage tidak membatalkan
   // penghapusan event, tetapi dicatat di log oleh deleteStorageObjects.

@@ -17,7 +17,6 @@ export async function GET(
       );
     }
 
-    // Verify user is the event creator or admin
     const { getEventById } = await import("@/lib/services/event-service");
     const event = await getEventById(id);
 
@@ -28,10 +27,7 @@ export async function GET(
       );
     }
 
-    const isCreator = Boolean(
-      event.createdBy === user.id ||
-      event.organizer.trim().toLowerCase() === user.name.trim().toLowerCase()
-    );
+    const isCreator = event.createdBy === user.id;
 
     if (!isCreator && user.role !== "admin") {
       return NextResponse.json(

@@ -4,6 +4,7 @@
  */
 
 import { AdminUser, DescriptionBlock, Event, EventCategory, EventStatus, RegisteredEvent, EventRegistration } from "@/types";
+import type { EventTimeZone } from "@/types";
 
 export interface EventQueryParams {
   category?: string;
@@ -22,6 +23,7 @@ export interface CreateEventPayload {
   date: string;
   durationDays?: number;
   time?: string;
+  timeZone?: EventTimeZone;
   location: string;
   latitude?: number;
   longitude?: number;

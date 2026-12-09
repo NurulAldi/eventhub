@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAllEvents, createEvent, EventFilters } from "@/lib/services/event-service";
 import { authErrorResponse, requireUser } from "@/lib/auth";
 import { createEventSchema, formatZodError } from "@/lib/validations";
+import { getEventSubmissionWindowError } from "@/lib/event-time";
 
 export async function GET(request: NextRequest) {
   try {
@@ -65,6 +66,18 @@ export async function POST(request: NextRequest) {
         { error: formatZodError(validation.error) },
         { status: 400 }
       );
+    }
+
+    if (validation.data.eventType === "event") {
+      const scheduleError = getEventSubmissionWindowError(
+        validation.data.date,
+        validation.data.durationDays,
+        validation.data.time,
+        validation.data.timeZone
+      );
+      if (scheduleError) {
+        return NextResponse.json({ error: scheduleError }, { status: 400 });
+      }
     }
 
     const newEvent = await createEvent(

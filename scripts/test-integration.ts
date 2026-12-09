@@ -14,8 +14,11 @@
 
 import { NextRequest } from "next/server";
 import { initSchema, query, queryOne, testConnection, getPool } from "../lib/db";
+import { runMigrations } from "../lib/migrations";
 import {
+  EventDeletionConflictError,
   getAllEvents,
+  getVisibleEventById,
   createEvent,
   updateEvent,
   deleteEvent,
@@ -37,6 +40,12 @@ import {
   updateUserNotificationPreferences,
 } from "../lib/services/notification-service";
 import { checkRateLimit, resetRateLimit } from "../lib/rate-limit";
+import {
+  deliverLifecycleReminder,
+  recoverStaleLifecycleEmails,
+  type LifecycleEmailRow,
+} from "../lib/event-lifecycle-jobs";
+import { EmailDeliveryError } from "../lib/email-monetization";
 import { updateEventSchema } from "../lib/validations";
 import { GET as getEventsRoute, POST as postEventRoute } from "../app/api/events/route";
 import { GET as getEventByIdRoute } from "../app/api/events/[id]/route";
@@ -75,6 +84,7 @@ async function runTests() {
       }
 
       await initSchema();
+      await runMigrations();
       const requiredTables = [
         "users",
         "events",
@@ -221,6 +231,60 @@ async function runTests() {
       assert(
         paidEvents.every((e) => e.price > 0),
         "Filter harga 'berbayar' hanya mengembalikan event berharga > 0"
+      );
+
+      const privateEvent = await createEvent({
+        title: "Test Event Pending Tersembunyi",
+        description: "Event pending untuk menguji batas visibilitas publik.",
+        date: "2027-11-29",
+        time: "09:00 - 12:00 WIB",
+        location: "Gedung Uji Privasi",
+        latitude: -0.950505,
+        longitude: 100.353183,
+        category: "Seminar",
+        organizer: "User Uji 1",
+        status: "pending_review",
+      }, testUser2Id);
+      createdTestIds.push(privateEvent.id);
+
+      const allStatusEvents = await getAllEvents({ status: "Semua" });
+      assert(
+        !allStatusEvents.some((event) => event.id === privateEvent.id),
+        "Filter status Semua tetap tidak membocorkan event pending"
+      );
+      assert(
+        (await getVisibleEventById(privateEvent.id)) === null &&
+          (await getVisibleEventById(privateEvent.id, testUser2Id))?.id === privateEvent.id,
+        "Detail event pending hanya dapat dibaca pemiliknya"
+      );
+
+      await updateEvent(privateEvent.id, { status: "active" });
+      const sameNameRegistration = await registerUserForEvent(testUserId, privateEvent.id);
+      assert(
+        sameNameRegistration.ticket.ticketStatus === "active",
+        "Nama organizer yang sama tidak menggantikan pemeriksaan pemilik berbasis user ID"
+      );
+
+      await toggleUserWishlist(testUserId, privateEvent.id);
+      await query(
+        "UPDATE events SET archived_at = CURRENT_TIMESTAMP WHERE id = $1",
+        [privateEvent.id]
+      );
+      const archivedRegistrationDenied = await registerUserForEvent(testUser2Id, privateEvent.id)
+        .then(() => false)
+        .catch((error) => error instanceof RegistrationError && error.statusCode === 400);
+      await removeInactiveEventsFromWishlists([privateEvent.id]);
+      assert(
+        (await getVisibleEventById(privateEvent.id)) === null &&
+          (await getVisibleEventById(privateEvent.id, testUser2Id))?.id === privateEvent.id &&
+          !(await getAllEvents({ status: "Semua" })).some((event) => event.id === privateEvent.id),
+        "Event arsip tersembunyi dari publik tetapi tetap dapat dilihat pemilik"
+      );
+      assert(
+        archivedRegistrationDenied &&
+          !(await getUserWishlistEventIds(testUserId)).includes(privateEvent.id) &&
+          !(await getUserWishlistEvents(testUserId)).some((event) => event.id === privateEvent.id),
+        "Event arsip tidak dapat didaftarkan dan dibersihkan dari wishlist"
       );
     } catch (err) {
       assert(false, "Service layer query & filter", String(err));
@@ -426,6 +490,25 @@ async function runTests() {
       }
       assert(duplicateCaught, "Pendaftaran duplikat ditolak dengan status 409 (Conflict)");
 
+      let registeredEventDeleteBlocked = false;
+      try {
+        await deleteEvent(testEvt1Id);
+      } catch (error) {
+        registeredEventDeleteBlocked = error instanceof EventDeletionConflictError;
+      }
+      const retainedEvent = await queryOne<{ id: string }>(
+        "SELECT id FROM events WHERE id = $1",
+        [testEvt1Id]
+      );
+      const retainedTicket = await queryOne<{ id: string }>(
+        "SELECT id FROM event_registrations WHERE event_id = $1 AND user_id = $2",
+        [testEvt1Id, testUserId]
+      );
+      assert(
+        registeredEventDeleteBlocked && !!retainedEvent && !!retainedTicket,
+        "Hard delete ditolak dan event/tiket terdaftar tetap tersimpan"
+      );
+
       // 4C: Pemilik event tidak dapat mendaftar ke event miliknya sendiri
       let creatorCaught = false;
       const ownEvent = await createEvent({
@@ -436,7 +519,8 @@ async function runTests() {
         latitude: -0.953505,
         longitude: 100.356183,
         category: "Seminar",
-        organizer: "User Uji 1",
+        organizer: "Panitia dengan nama berbeda",
+        createdBy: testUserId,
         price: 0,
         quota: 50,
         status: "active",
@@ -644,32 +728,118 @@ async function runTests() {
 
     // 7. Pengujian Rate Limiting (Target 16 November)
     console.log("\n[7] Pengujian Rate Limiting pada Endpoint Autentikasi");
+    const testKey = `integration:auth-login:${Date.now()}:${Math.random()}`;
     try {
-      resetRateLimit();
-      const testKey = "auth:login:127.0.0.99";
+      await resetRateLimit(testKey);
 
-      // Lakukan 5 request (batas limit)
-      let allAllowed = true;
-      for (let i = 0; i < 5; i++) {
-        const result = checkRateLimit(testKey, 5, 60_000);
-        if (!result.success) allAllowed = false;
-      }
-      assert(allAllowed, "5 request pertama dalam batas rate limit diizinkan (success: true)");
-
-      // Request ke-6 harus ditolak
-      const exceededResult = checkRateLimit(testKey, 5, 60_000);
+      const burstResults = await Promise.all(
+        Array.from({ length: 10 }, () => checkRateLimit(testKey, 5, 60_000))
+      );
+      const allowedCount = burstResults.filter((result) => result.success).length;
+      const exceededResult = burstResults.find((result) => !result.success);
       assert(
-        !exceededResult.success && exceededResult.remaining === 0,
-        "Request ke-6 melebihi batas rate limit ditolak (success: false)"
+        allowedCount === 5 && !!exceededResult && exceededResult.remaining === 0,
+        "Limiter PostgreSQL mengizinkan tepat lima request dalam burst paralel antar-instance"
       );
       assert(
-        exceededResult.retryAfterSeconds > 0,
+        !!exceededResult && exceededResult.retryAfterSeconds > 0,
         "Menyediakan durasi tunggu retryAfterSeconds yang valid"
       );
 
-      resetRateLimit();
+      if (!testEvt1Id) throw new Error("Event uji belum tersedia untuk menguji recovery email.");
+      const emailOutbox = await queryOne<{ id: string }>(
+        `INSERT INTO event_lifecycle_email_outbox (
+           event_id, email_type, recipient_email, recipient_name, event_title,
+           event_ends_at, event_time_zone, status, attempt_count, locked_until
+         )
+         VALUES ($1, 'test_delivery', 'test@example.com', 'Test User', 'Test Event',
+                 CURRENT_TIMESTAMP, 'Asia/Jakarta', 'sending', 1, CURRENT_TIMESTAMP + INTERVAL '30 minutes')
+         RETURNING id`,
+        [testEvt1Id]
+      );
+      if (!emailOutbox) throw new Error("Gagal membuat data uji outbox email.");
+      const testEmailJob: LifecycleEmailRow = {
+        id: emailOutbox.id,
+        event_id: testEvt1Id,
+        recipient_email: "test@example.com",
+        recipient_name: "Test User",
+        event_title: "Test Event",
+        event_ends_at: new Date(),
+        event_time_zone: "Asia/Jakarta",
+        attempt_count: 1,
+      };
+      const retryStatus = await deliverLifecycleReminder(testEmailJob, async () => {
+        throw new EmailDeliveryError("Temporary test failure", "retry");
+      });
+      const retriedRow = await queryOne<{ status: string; attempt_count: number }>(
+        "SELECT status, attempt_count FROM event_lifecycle_email_outbox WHERE id = $1",
+        [emailOutbox.id]
+      );
+      assert(
+        retryStatus === "retry" && retriedRow?.status === "retry" && retriedRow.attempt_count === 1,
+        "Kegagalan transient tersimpan sebagai retry tanpa kehilangan attempt"
+      );
+      await query(
+        `UPDATE event_lifecycle_email_outbox
+         SET status = 'sending', attempt_count = 2, locked_until = CURRENT_TIMESTAMP + INTERVAL '30 minutes'
+         WHERE id = $1`,
+        [emailOutbox.id]
+      );
+      const recoveryStatus = await deliverLifecycleReminder(
+        { ...testEmailJob, attempt_count: 2 },
+        async () => "test-provider-message-id"
+      );
+      const recoveredRow = await queryOne<{ status: string; provider_message_id: string | null }>(
+        "SELECT status, provider_message_id FROM event_lifecycle_email_outbox WHERE id = $1",
+        [emailOutbox.id]
+      );
+      const emailAttempts = await query<{ attempt_number: number; outcome: string }>(
+        `SELECT attempt_number, outcome
+         FROM event_lifecycle_email_attempts
+         WHERE outbox_id = $1
+         ORDER BY attempt_number`,
+        [emailOutbox.id]
+      );
+      assert(
+        recoveryStatus === "sent" &&
+          recoveredRow?.status === "sent" &&
+          recoveredRow.provider_message_id === "test-provider-message-id" &&
+          emailAttempts.length === 2 &&
+          emailAttempts[0].outcome === "retry" &&
+          emailAttempts[1].outcome === "sent",
+        "Retry sukses menyelesaikan outbox dan kedua hasil delivery tercatat"
+      );
+
+      const staleOutbox = await queryOne<{ id: string }>(
+        `INSERT INTO event_lifecycle_email_outbox (
+           event_id, email_type, recipient_email, recipient_name, event_title,
+           event_ends_at, event_time_zone, status, attempt_count, locked_until
+         )
+         VALUES ($1, 'test_interrupted_delivery', 'test@example.com', 'Test User', 'Test Event',
+                 CURRENT_TIMESTAMP, 'Asia/Jakarta', 'sending', 1, CURRENT_TIMESTAMP - INTERVAL '1 minute')
+         RETURNING id`,
+        [testEvt1Id]
+      );
+      if (!staleOutbox) throw new Error("Gagal membuat data uji recovery cron.");
+      const recoveredCount = await recoverStaleLifecycleEmails([staleOutbox.id]);
+      const staleRow = await queryOne<{ status: string; outcome: string }>(
+        `SELECT o.status, a.outcome
+         FROM event_lifecycle_email_outbox o
+         JOIN event_lifecycle_email_attempts a ON a.outbox_id = o.id
+         WHERE o.id = $1`,
+        [staleOutbox.id]
+      );
+      assert(
+        recoveredCount === 1 &&
+          staleRow?.status === "needs_review" &&
+          staleRow.outcome === "needs_review",
+        "Job yang terhenti dipulihkan dan hasil ambigu tercatat tanpa retry buta"
+      );
+
     } catch (err) {
       assert(false, "Pengujian rate limiting", String(err));
+    } finally {
+      await resetRateLimit(testKey);
     }
 
     // 8. Pengujian Route Handlers
@@ -711,6 +881,17 @@ async function runTests() {
     // 9. Pembersihan Data Uji
     console.log("\n[9] Pembersihan Data Uji dari Database");
     if (createdTestIds.length > 0) {
+      await query(
+        `DELETE FROM event_lifecycle_email_attempts
+         WHERE outbox_id IN (
+           SELECT id FROM event_lifecycle_email_outbox WHERE event_id = ANY($1::varchar[])
+         )`,
+        [createdTestIds]
+      );
+      await query(
+        `DELETE FROM event_lifecycle_email_outbox WHERE event_id = ANY($1::varchar[])`,
+        [createdTestIds]
+      );
       await query(
         `DELETE FROM events WHERE id = ANY($1::varchar[])`,
         [createdTestIds]

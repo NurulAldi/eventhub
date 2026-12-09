@@ -232,8 +232,7 @@ function EventDetailContent({ params }: Props) {
   const isEventCreator = Boolean(
     user &&
       event && (
-        event.createdBy === user.id ||
-        event.organizer.trim().toLowerCase() === user.name.trim().toLowerCase()
+        event.createdBy === user.id
       )
   );
 

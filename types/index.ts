@@ -26,6 +26,8 @@ export type DescriptionBlock =
   | { id: string; type: "heading1" | "heading2" | "heading3" | "paragraph"; content: string }
   | { id: string; type: "image"; content: string; alt?: string };
 
+export type EventTimeZone = "Asia/Jakarta" | "Asia/Makassar" | "Asia/Jayapura";
+
 export interface Event {
   id: string;
   eventType?: "event" | "information";
@@ -34,6 +36,10 @@ export interface Event {
   date: string; // Format e.g.: "2026-10-28" or "28 Oktober 2026"
   durationDays?: number;
   time?: string; // Format e.g.: "09:00 - 13:00 WIB"
+  timeZone?: EventTimeZone;
+  eventStartsAt?: string;
+  eventEndsAt?: string;
+  archivedAt?: string;
   location: string;
   latitude?: number;
   longitude?: number;

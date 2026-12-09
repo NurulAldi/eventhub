@@ -37,9 +37,9 @@ Implementasi fitur pada repositori ini dibedakan secara tegas antara antarmuka (
 | **Pencarian Event** | Form pencarian live di Beranda dan Halaman Event | Terhubung via parameter `search` | Case-insensitive pattern matching (`ILIKE`) | **Selesai dan terverifikasi** |
 | **Detail Event/Informasi** | Menampilkan detail kegiatan; tipe informasi tidak menampilkan pendaftaran, biaya, atau kuota | Terhubung via `apiGetEventById()` | `SELECT WHERE id = $1`; tipe posting disimpan pada event | **Selesai dan terverifikasi** |
 | **Kalender Event** | Grid kalender bulanan dengan dot indicator dan panel event harian | Terhubung via `apiGetEvents()` | Pemetaan tanggal event ke tanggal kalender | **Selesai dan terverifikasi** |
-| **Dashboard Admin (CRUD Event)** | Panel admin: formulir tambah event, modal edit, dan hapus event | Terhubung ke endpoint `POST`, `PATCH`, dan `DELETE` | `INSERT`, `UPDATE`, `DELETE` ke tabel `events` | **Selesai dan terverifikasi** |
-| **Pendaftaran Tiket Event** | Modal konfirmasi tiket dan kode tiket otomatis (`EVT-XXXXXX`) | Belum ada endpoint API pendaftaran | Belum ada tabel registrasi pendaftar | **Sebagian selesai (Simulasi Client)** |
-| **Profil Pengguna** | Tampilan info profil, tab tiket, reminder, dan event tersimpan | Tab event tersimpan mengambil data dari API | Profil dan tiket belum terhubung ke database | **Sebagian selesai** |
+| **Dashboard Admin (CRUD Event)** | Panel admin: formulir tambah event, modal edit, serta hapus event yang belum memiliki pendaftar | Terhubung ke endpoint `POST`, `PATCH`, dan `DELETE` | Hard delete event bertiket ditolak agar relasi `event_registrations` tidak tercascade | **Selesai; hapus event bertiket ditolak** |
+| **Pendaftaran Tiket Event** | Pendaftaran dan kode tiket tersimpan (`EVT-XXXXXX`) | Endpoint `POST /api/events/[id]` memanggil registration service | `event_registrations` menyimpan user, event, kode, status, dan waktu pendaftaran | **Backend terhubung ke PostgreSQL; QR masih representasi/mock** |
+| **Profil Pengguna** | Menampilkan tiket, reminder, dan event tersimpan | Tiket dan event tersimpan dibaca dari API; cache klien hanya fallback | Registrasi/tiket tersimpan di PostgreSQL | **Sebagian selesai (sebagian reminder masih client-side)** |
 | **Login & Registrasi User** | Verifikasi email sebelum login; formulir login dan pendaftaran | Endpoint register, verifikasi, kirim ulang, login, me, dan logout; session cookie HTTP-only hanya setelah verifikasi | Tabel `users` menyimpan status verifikasi dan hash token | **Selesai** |
 | **Proteksi Rute Admin** | Dashboard hanya dapat diakses akun admin | Proxy untuk pengecekan awal serta validasi role pada setiap API mutasi | Role admin/user divalidasi dari database | **Selesai** |
 
@@ -98,9 +98,9 @@ eventhub/
 │   ├── kalender/
 │   │   └── page.tsx                  # Kalender bulanan event kampus
 │   ├── login/
-│   │   └── page.tsx                  # Form login (simulasi peramban)
+│   │   └── page.tsx                  # Form login melalui API autentikasi
 │   ├── register/
-│   │   └── page.tsx                  # Form registrasi (simulasi peramban)
+│   │   └── page.tsx                  # Form registrasi dan verifikasi email
 │   ├── profil/
 │   │   └── page.tsx                  # Profil mahasiswa & tab event tersimpan
 │   ├── layout.tsx                    # Root layout (Navbar, Footer, AuthProvider)
@@ -112,7 +112,7 @@ eventhub/
 │   ├── Footer.tsx                    # Footer aplikasi
 │   └── Navbar.tsx                    # Navigasi utama & indikator status user
 ├── context/
-│   └── AuthContext.tsx               # Client React Context untuk simulasi status login
+│   └── AuthContext.tsx               # Client React Context yang disinkronkan dengan sesi server
 ├── lib/
 │   ├── api.ts                        # Client API wrapper pemanggilan fetch backend
 │   ├── db.ts                         # Connection pool PostgreSQL, SSL, init skema
@@ -120,7 +120,7 @@ eventhub/
 │       └── event-service.ts          # Business logic, query builder SQL, validasi DTO
 ├── scripts/
 │   ├── init-db.ts                    # Inisialisasi skema tabel database (npm run db:init)
-│   └── test-integration.ts           # 26 skenario pengujian otomatis (npm run test:integration)
+│   └── test-integration.ts           # Integration test database/API (npm run test:integration)
 ├── types/
 │   └── index.ts                      # Definisi tipe data TypeScript (Event, User, dll.)
 ├── docker-compose.yml                # Layanan container PostgreSQL 16 server
@@ -200,13 +200,39 @@ Pilih salah satu metode berikut:
   DATABASE_URL="postgresql://postgres:[PASSWORD]@[HOST]:5432/postgres"
   DB_SSL=true
   ```
+  Sertifikat server tetap divalidasi. Jika provider memerlukan CA khusus, atur `DB_SSL_CA` ke sertifikat PEM (gunakan `\n` untuk pemisah baris).
 
-### Langkah 5: Inisialisasi Skema Tabel (Migration)
-Jalankan skrip inisialisasi untuk membuat tabel `users`, `events`, indeks, serta menambahkan kolom status verifikasi email:
+### Langkah 5: Inisialisasi Skema dan Migration
+Jalankan skrip inisialisasi untuk membuat skema dasar dan menerapkan migration berversi:
 ```bash
 npm run db:init
 ```
-Perintah ini aman dijalankan pada database lama: akun yang sudah ada tetap ditandai terverifikasi. Tidak ada data event awal yang dimasukkan.
+Migration jadwal menambahkan zona waktu dan timestamp mulai/selesai event. Event lama yang masa tampilnya telah lewat hanya diarsipkan (`archived_at`); akun, event, pendaftaran, tiket, serta status verifikasi email tidak dihapus atau diubah. Untuk menerapkan migration tertunda tanpa menginisialisasi ulang skema dasar, gunakan `npm run db:migrate`.
+
+Migration 002 menyiapkan PostgreSQL-backed rate limiting, audit `cron_job_runs`, dan outbox email lifecycle. Migration 003 menambahkan riwayat audit per attempt tanpa mengubah migration yang sudah diterapkan. Rate limit tidak disimpan di `Map` proses sehingga batasnya berlaku bersama untuk semua instance. Vercel Cron menjalankan `/api/cron/event-lifecycle` sekali sehari sesuai `vercel.json`; set `CRON_SECRET` pada environment Production Vercel. Event tetap tampil tujuh hari setelah selesai, tersembunyi satu hari, lalu hanya diarsipkan—tidak dihapus otomatis. Job mengantrekan pengingat via Resend, mencatat retry/hasil ambigu, dan membersihkan bucket limit lama. `RESEND_API_KEY`, `EMAIL_FROM`, dan `APP_URL` yang sudah digunakan untuk verifikasi juga diperlukan untuk email pengingat.
+
+Payment gateway, entitlement berbayar, perpanjangan listing, Pin Kategori, dan Featured Global belum aktif. Jangan menerima uang untuk produk EventHub sebelum implementasi serta uji sandbox/staging selesai. `events.price` hanya informasi admission yang ditetapkan penyelenggara; biaya akses posting dan promosi kelak adalah produk platform yang terpisah.
+
+Pada Vercel Hobby, cron hanya dapat berjalan sekali per hari dan eksekusi dapat bergeser dalam jam yang dijadwalkan. Retry email karena itu dapat menunggu hingga pemanggilan berikutnya. Baris `needs_review` harus dicocokkan dengan log Resend sebelum retry manual; jangan mengulang pengiriman dengan hasil provider yang belum diketahui. Kegagalan transient 429 dijadwalkan ulang; 4xx permanen menjadi `dead`, sedangkan konflik idempotency HTTP 409 masuk `needs_review`.
+
+Periksa tab **Cron Jobs**, tabel `cron_job_runs`, dan `event_lifecycle_email_attempts` untuk hasil eksekusi dan riwayat setiap pengiriman. Baris outbox `retry` diproses lagi pada cron berikutnya. Untuk `needs_review`, cari idempotency key `event-lifecycle-reminder:<event_id>` di Resend. Jika pesan sudah diterima, dalam satu transaksi tandai outbox `sent` serta lengkapi attempt terakhir dengan `provider_message_id`; jika dipastikan tidak diterima, ubah outbox ke `retry`, set `available_at = CURRENT_TIMESTAMP`, kosongkan `locked_until`, dan catat alasan rekonsiliasi. Pertahankan `attempt_count` dan riwayat attempts. Jangan mengulang row yang belum direkonsiliasi karena hasil jaringan dapat ambigu.
+
+Rate limit authentication dan tindakan sensitif yang akan ditambahkan (termasuk pembuatan order) wajib memakai `checkRateLimit()` dari `lib/rate-limit.ts`. Fungsi ini melakukan increment atomik pada `rate_limit_buckets`, sehingga hitungan konsisten di semua instance dan key asli tidak disimpan (hanya SHA-256).
+
+#### Backup dan uji pemulihan sebelum migration
+
+Sebelum menerapkan migration pada database berisi data, buat backup dan pulihkan salinannya ke database staging kosong. Isi `DATABASE_URL` dan `STAGING_DATABASE_URL` melalui environment aman; jangan menaruh kredensial database di file yang dikomit atau di command history.
+
+```powershell
+$backupPath = "eventhub-before-migration.dump"
+pg_dump --format=custom --no-owner --file="$backupPath" "$env:DATABASE_URL"
+pg_restore --list "$backupPath"
+pg_restore --exit-on-error --no-owner --dbname="$env:STAGING_DATABASE_URL" "$backupPath"
+$env:DATABASE_URL = $env:STAGING_DATABASE_URL
+npm run db:migrate
+```
+
+Pastikan restore staging selesai tanpa error, lalu verifikasi jumlah akun, event, pendaftaran, dan tiket serta beberapa relasi sampel sebelum/sesudah migration. Pastikan `email_verified` tidak berubah, event lama yang melewati batas hanya memiliki `archived_at`, dan baris event/pendaftaran/tiket tetap ada. Jangan arahkan `STAGING_DATABASE_URL` ke produksi; baru lanjutkan setelah pemulihan dan pemeriksaan staging berhasil.
 
 ### Langkah 6: Membuat Akun Admin Secara Manual
 Registrasi publik selalu membuat role `user`; tidak ada form atau endpoint untuk mendaftarkan admin. Buat hash password terlebih dahulu:
@@ -247,7 +273,7 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
 
 > [!WARNING]
 > **Catatan Keamanan & Hak Akses:**
-> Endpoint mutasi data (`POST`, `PATCH`, `PUT`, `DELETE`) kini memerlukan session yang valid; operasi pengelolaan event dan upload gambar hanya dapat dilakukan oleh akun dengan role `admin`.
+> Endpoint mutasi memerlukan session yang valid. User dapat mengajukan dan mengubah event miliknya berdasarkan `created_by`; moderasi dan penghapusan event hanya tersedia untuk admin. Daftar pendaftar hanya dapat dilihat pemilik event atau admin.
 
 ### 1. `GET /api/events`
 * **Fungsi:** Mengambil daftar event dengan dukungan pemfilteran dan pencarian.
@@ -267,6 +293,7 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
       "description": "Seminar nasional teknologi...",
       "date": "2026-10-28",
       "time": "09:00 - 13:00 WIB",
+      "timeZone": "Asia/Jakarta",
       "location": "Auditorium Utama Gedung Rektorat",
       "category": "Seminar",
       "image": "https://...",
@@ -310,6 +337,8 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
   * `title`: Wajib diisi, minimal 3 karakter.
   * `description`: Wajib diisi, minimal 10 karakter.
   * `date`, `location`, `category`, `organizer`: Wajib diisi.
+  * `timeZone`: `Asia/Jakarta`, `Asia/Makassar`, atau `Asia/Jayapura`; default `Asia/Jakarta`.
+  * Jadwal event baru harus dimulai antara sekarang dan tepat 30 × 24 jam ke depan. Timestamp dihitung sesuai zona waktu event, bukan zona waktu server.
   * `price`, `quota`: Tidak boleh bernilai negatif.
 * **Respons Berhasil:** `HTTP 201 Created` (mengembalikan objek event lengkap beserta `id` yang di-generate).
 * **Respons Error:** `HTTP 400 Bad Request` (jika ada data wajib yang belum lengkap atau format salah).
@@ -317,10 +346,19 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
 ---
 
 ### 3. `GET /api/events/[id]`
-* **Fungsi:** Mengambil data rincian satu event berdasarkan parameter ID.
+* **Fungsi:** Mengambil detail event publik. User yang login juga dapat melihat event miliknya (termasuk yang diarsipkan); admin dapat melihat semua event. Event nonpublik milik pihak lain merespons `404`.
 * **Path Parameter:** `id` *(string)* — ID unik event (misal: `1`).
 * **Respons Berhasil:** `HTTP 200 OK` (mengembalikan objek detail event tunggal).
 * **Respons Error:** `HTTP 404 Not Found` (jika event dengan ID tersebut tidak ada di database).
+
+---
+
+### Pendaftaran Event: `POST /api/events/[id]`
+* **Fungsi:** Mendaftarkan pengguna yang login ke event dan menyimpan pendaftaran/tiket di PostgreSQL. Operasi mengunci event saat memeriksa kuota, mencegah duplikasi, menambahkan kode tiket, lalu memperbarui jumlah pendaftar secara transaksional.
+* **Syarat:** Event harus aktif, belum selesai/diarsipkan, pendaftaran belum ditutup, kuota tersedia, dan pengguna bukan pemilik event.
+* **Tiket:** Respons berisi objek event dan tiket tersimpan di `event_registrations`. `GET /api/user/registrations` membaca tiket milik pengguna; pemilik event/admin memakai `GET /api/events/[id]/registrations` untuk daftar pendaftar.
+* `events.price` hanya menampilkan nominal admission yang ditetapkan penyelenggara; EventHub saat ini tidak memproses pembayaran admission.
+* **Respons Error:** `HTTP 401` jika belum login, `HTTP 403` jika tidak memenuhi syarat akses, `HTTP 400` jika pendaftaran tutup, atau `HTTP 409` jika duplikat/kuota penuh.
 
 ---
 
@@ -334,7 +372,8 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
 ---
 
 ### 5. `DELETE /api/events/[id]`
-* **Fungsi:** Menghapus event dari database server secara permanen.
+* **Fungsi:** Operasi hard delete manual khusus admin. Ini bukan kebijakan lifecycle: event selesai tetap diarsipkan melalui `archived_at`, bukan dihapus otomatis.
+* **Peringatan retensi:** Relasi `event_registrations` memakai `ON DELETE CASCADE`. Service karena itu menolak hard delete dengan `HTTP 409 Conflict` jika event memiliki pendaftaran/tiket. Jangan gunakan endpoint ini untuk event selesai/arsip; saat order atau pembayaran ditambahkan, tambahkan relasi tersebut ke guard retensi yang sama.
 * **Path Parameter:** `id` *(string)* — ID event yang akan dihapus.
 * **Respons Berhasil:** `HTTP 200 OK`
   ```json
@@ -344,7 +383,7 @@ Backend API Next.js Route Handlers tersedia pada basis rute `/api/events`.
     "id": "1"
   }
   ```
-* **Respons Error:** `HTTP 404 Not Found` (jika ID tidak ada di database).
+* **Respons Error:** `HTTP 404 Not Found` jika ID tidak ada atau `HTTP 409 Conflict` jika event memiliki pendaftaran/tiket yang harus dipertahankan.
 
 ---
 
@@ -395,6 +434,10 @@ POSTGRES_PORT=5432
 
 # Set true jika menghubungkan ke Cloud Database (Supabase / Neon / AWS RDS)
 DB_SSL=false
+
+# CA khusus opsional jika provider database tidak menggunakan CA tepercaya bawaan.
+# Simpan sertifikat PEM di environment aman dan gunakan \n untuk pemisah baris.
+# DB_SSL_CA="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
 ```
 
 ### Mempertahankan Persistensi Data
@@ -416,12 +459,11 @@ DB_SSL=false
 * [x] Dashboard Admin dengan operasi CRUD nyata (tambah, edit, hapus event) ke database server.
 * [x] Autentikasi login/register berbasis database, session cookie HTTP-only, dan role admin/user.
 * [x] Proteksi backend untuk operasi admin serta provisioning admin manual melalui database.
-* [x] 26 skenario automated integration test (`npm run test:integration`) lolos 100%.
+* [x] Suite integration test database/API tersedia melalui `npm run test:integration` (jalankan hanya pada database disposable/staging).
 
-### B. Fitur Parsial / Menggunakan Simulasi Client
-* [ ] **Pendaftaran Tiket Event:** Mahasiswa dapat membuka modal pendaftaran dan menghasilkan kode tiket di peramban, namun data registrasi belum disimpan ke tabel pendaftaran database.
-* [ ] **Halaman Profil Mahasiswa:** Tab "Event Tersimpan" dan profil akun menggunakan session user; tab tiket masih menggunakan penyimpanan client per user.
-* [ ] **Autentikasi Pengguna (Login & Register):** Endpoint dan session sudah nyata; data tiket/profil tambahan masih memakai penyimpanan client.
+### B. Fitur Parsial
+* [x] **Pendaftaran Tiket Event:** Pendaftaran dan kode tiket disimpan server ke `event_registrations`; UI masih menyimpan cache/fallback di klien dan QR yang ditampilkan belum merupakan mekanisme validasi tiket.
+* [ ] **Halaman Profil Mahasiswa:** Tiket dan event tersimpan diambil dari API; sebagian reminder/notifikasi masih client-side dan cache tiket lokal menjadi fallback jika API gagal.
 
 ### C. Fitur Belum Diimplementasikan
 * [x] **Skema Database Pengguna (`users`):** Tabel akun, role, status aktif, dan hash password dibuat oleh `npm run db:init`.
@@ -437,7 +479,7 @@ DB_SSL=false
 
 ### Perintah Pengujian yang Tersedia
 ```bash
-# 1. Menjalankan pengujian integrasi database & API (26 test cases)
+# 1. Menjalankan pengujian integrasi database & API (database disposable/staging)
 npm run test:integration
 
 # 2. Pengecekan aturan penulisan kode (ESLint)

@@ -1,0 +1,61 @@
+import { getPool } from "@/lib/db";
+import { up as addEventScheduleAndArchive } from "@/lib/migrations/001_event_schedule_and_archive";
+import { up as addDurableJobsAndRateLimits } from "@/lib/migrations/002_durable_jobs_and_rate_limits";
+import { up as addEmailAttemptAudit } from "@/lib/migrations/003_email_attempt_audit";
+import { up as addPendingEmailChange } from "@/lib/migrations/004_pending_email_change";
+
+const MIGRATIONS = [
+  { version: "001_event_schedule_and_archive", up: addEventScheduleAndArchive },
+  { version: "002_durable_jobs_and_rate_limits", up: addDurableJobsAndRateLimits },
+  { version: "003_email_attempt_audit", up: addEmailAttemptAudit },
+  { version: "004_pending_email_change", up: addPendingEmailChange },
+];
+
+const MIGRATION_LOCK_ID = 74_351_910_271;
+
+export async function runMigrations(): Promise<void> {
+  const client = await getPool().connect();
+  let lockAcquired = false;
+
+  try {
+    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_ID]);
+    lockAcquired = true;
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version VARCHAR(128) PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    for (const migration of MIGRATIONS) {
+      const result = await client.query(
+        "SELECT version FROM schema_migrations WHERE version = $1",
+        [migration.version]
+      );
+      if (result.rowCount) continue;
+
+      await client.query("BEGIN");
+      try {
+        await migration.up(client);
+        await client.query(
+          "INSERT INTO schema_migrations (version) VALUES ($1)",
+          [migration.version]
+        );
+        await client.query("COMMIT");
+        console.info(`[database migration] Applied ${migration.version}`);
+      } catch (error) {
+        await client.query("ROLLBACK");
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`Database migration ${migration.version} failed: ${detail}`);
+      }
+    }
+  } finally {
+    try {
+      if (lockAcquired) {
+        await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_ID]);
+      }
+    } finally {
+      client.release();
+    }
+  }
+}

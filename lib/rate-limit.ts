@@ -1,19 +1,9 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { query, queryOne } from "@/lib/db";
 
-interface RateLimitRecord {
-  count: number;
-  resetAt: number;
-}
-
-declare global {
-  var __eventhub_rate_limit_store: Map<string, RateLimitRecord> | undefined;
-}
-
-function getStore(): Map<string, RateLimitRecord> {
-  if (!globalThis.__eventhub_rate_limit_store) {
-    globalThis.__eventhub_rate_limit_store = new Map<string, RateLimitRecord>();
-  }
-  return globalThis.__eventhub_rate_limit_store;
+function hashKey(key: string): string {
+  return createHash("sha256").update(key).digest("hex");
 }
 
 /**
@@ -39,53 +29,50 @@ export interface RateLimitResult {
 }
 
 /**
- * Memeriksa apakah request memenuhi aturan batasan rate limiting
- * @param key Identifier unik (misal: "login:192.168.1.1" atau "register:192.168.1.1")
- * @param limit Batas maksimal request dalam jendela waktu
- * @param windowMs Durasi jendela waktu dalam milidetik (default 60.000 ms = 1 menit)
+ * Fixed-window limiter shared by all application instances through PostgreSQL.
  */
-export function checkRateLimit(
+export async function checkRateLimit(
   key: string,
   limit: number = 10,
   windowMs: number = 60_000
-): RateLimitResult {
-  const store = getStore();
-  const now = Date.now();
-  const record = store.get(key);
-
-  // Bersihkan record lama jika window telah lewat
-  if (!record || now >= record.resetAt) {
-    const resetAt = now + windowMs;
-    store.set(key, { count: 1, resetAt });
-    return {
-      success: true,
-      limit,
-      remaining: Math.max(0, limit - 1),
-      resetAt,
-      retryAfterSeconds: Math.ceil(windowMs / 1000),
-    };
+): Promise<RateLimitResult> {
+  if (!key.trim() || !Number.isInteger(limit) || limit < 1 || !Number.isInteger(windowMs) || windowMs < 1) {
+    throw new Error("Konfigurasi rate limit tidak valid.");
   }
 
-  // Jika masih dalam window
-  if (record.count < limit) {
-    record.count += 1;
-    store.set(key, record);
-    return {
-      success: true,
-      limit,
-      remaining: Math.max(0, limit - record.count),
-      resetAt: record.resetAt,
-      retryAfterSeconds: Math.max(1, Math.ceil((record.resetAt - now) / 1000)),
-    };
+  const row = await queryOne<{ request_count: number; reset_at: Date | string; server_now: Date | string }>(
+    `INSERT INTO rate_limit_buckets (key_hash, request_count, reset_at)
+     VALUES ($1, 1, CURRENT_TIMESTAMP + ($2 * INTERVAL '1 millisecond'))
+     ON CONFLICT (key_hash) DO UPDATE
+     SET request_count = CASE
+           WHEN rate_limit_buckets.reset_at <= CURRENT_TIMESTAMP THEN 1
+           ELSE rate_limit_buckets.request_count + 1
+         END,
+         reset_at = CASE
+           WHEN rate_limit_buckets.reset_at <= CURRENT_TIMESTAMP
+             THEN CURRENT_TIMESTAMP + ($2 * INTERVAL '1 millisecond')
+           ELSE rate_limit_buckets.reset_at
+         END,
+         updated_at = CURRENT_TIMESTAMP
+     RETURNING request_count, reset_at, CURRENT_TIMESTAMP AS server_now`,
+    [hashKey(key), windowMs]
+  );
+  if (!row) {
+    throw new Error("Rate limit tidak dapat diperiksa.");
   }
 
-  // Request melebihi batas limit
-  const retryAfterSeconds = Math.max(1, Math.ceil((record.resetAt - now) / 1000));
+  const resetAt = new Date(row.reset_at).getTime();
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil((resetAt - new Date(row.server_now).getTime()) / 1000)
+  );
+  const success = Number(row.request_count) <= limit;
+
   return {
-    success: false,
+    success,
     limit,
-    remaining: 0,
-    resetAt: record.resetAt,
+    remaining: Math.max(0, limit - Number(row.request_count)),
+    resetAt,
     retryAfterSeconds,
   };
 }
@@ -111,14 +98,7 @@ export function createRateLimitErrorResponse(result: RateLimitResult): NextRespo
   );
 }
 
-/**
- * Reset rate limit untuk key tertentu atau seluruh store (berguna untuk testing)
- */
-export function resetRateLimit(key?: string): void {
-  const store = getStore();
-  if (key) {
-    store.delete(key);
-  } else {
-    store.clear();
-  }
+export async function resetRateLimit(key: string): Promise<void> {
+  if (!key.trim()) throw new Error("Key rate limit wajib diisi.");
+  await query("DELETE FROM rate_limit_buckets WHERE key_hash = $1", [hashKey(key)]);
 }

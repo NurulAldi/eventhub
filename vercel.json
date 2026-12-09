@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/event-lifecycle",
+      "schedule": "17 0 * * *"
+    }
+  ]
+}

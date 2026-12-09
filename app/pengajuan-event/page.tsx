@@ -6,6 +6,12 @@ import dynamic from "next/dynamic";
 import { apiCreateEvent, apiGetEventById, apiUpdateEvent } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { DescriptionBlock } from "@/types";
+import type { EventTimeZone } from "@/types";
+import {
+  getEventSubmissionWindowError,
+  getEventTimeZoneAbbreviation,
+  isEventTimeZone,
+} from "@/lib/event-time";
 import { saveSubmittedEvent } from "@/lib/submissions";
 
 const EventLocationPicker = dynamic(() => import("@/components/EventLocationPicker"), {
@@ -144,6 +150,7 @@ const createInitialForm = (organizer = "") => ({
   speakers: "",
   date: "",
   durationDays: "1",
+  timeZone: "Asia/Jakarta" as EventTimeZone,
   time: "",
   startHour: "",
   startMinute: "",
@@ -215,6 +222,7 @@ export default function EventSubmissionPage() {
           speakers: event.speakers || "",
           date: event.date,
           durationDays: String(event.durationDays ?? 1),
+          timeZone: event.timeZone || "Asia/Jakarta",
           time: startTime,
           startHour,
           startMinute,
@@ -361,10 +369,18 @@ export default function EventSubmissionPage() {
       showValidationError(nextFieldErrors.durationDays);
       return;
     }
-    if (form.eventType === "event" && new Date(`${form.date}T23:59:59`) < new Date()) {
-      nextFieldErrors.date = "Tanggal event tidak boleh berada di masa lalu.";
-      showValidationError(nextFieldErrors.date);
-      return;
+    if (form.eventType === "event") {
+      const scheduleError = getEventSubmissionWindowError(
+        form.date,
+        Number(form.durationDays),
+        `${form.time} - ${form.endTime} ${getEventTimeZoneAbbreviation(form.timeZone)}`,
+        form.timeZone
+      );
+      if (scheduleError) {
+        nextFieldErrors.date = scheduleError;
+        showValidationError(scheduleError);
+        return;
+      }
     }
     setIsSubmitting(true);
     try {
@@ -388,7 +404,10 @@ export default function EventSubmissionPage() {
         image: imageUrl,
         date: isInformation ? publicationDate : form.date,
         durationDays: isInformation ? 1 : Number(form.durationDays),
-        time: isInformation ? "" : `${form.time} - ${form.endTime}`,
+        timeZone: isInformation ? "Asia/Jakarta" : form.timeZone,
+        time: isInformation
+          ? ""
+          : `${form.time} - ${form.endTime} ${getEventTimeZoneAbbreviation(form.timeZone)}`,
         location: isInformation ? "Informasi umum" : form.eventMode === "online" ? "Online" : form.location,
         latitude: isInformation || form.eventMode === "online" ? undefined : form.latitude ?? undefined,
         longitude: isInformation || form.eventMode === "online" ? undefined : form.longitude ?? undefined,
@@ -676,6 +695,21 @@ export default function EventSubmissionPage() {
                 </select>
               </div>
             </div>
+            <label className="flex flex-col gap-1">
+              {requiredLabel("Zona waktu")}
+              <select
+                required
+                value={form.timeZone}
+                onChange={(e) => {
+                  if (isEventTimeZone(e.target.value)) update("timeZone", e.target.value);
+                }}
+                className={getFieldClass("timeZone")}
+              >
+                <option value="Asia/Jakarta">WIB (Waktu Indonesia Barat)</option>
+                <option value="Asia/Makassar">WITA (Waktu Indonesia Tengah)</option>
+                <option value="Asia/Jayapura">WIT (Waktu Indonesia Timur)</option>
+              </select>
+            </label>
             <label className="flex flex-col gap-1">{requiredLabel("Lokasi event")}<input required={form.eventMode !== "online"} disabled={form.eventMode === "online"} value={form.eventMode === "online" ? "Online" : form.location} onChange={(e) => update("location", e.target.value)} placeholder="Gedung atau ruangan" className={`${getFieldClass("location")} disabled:cursor-not-allowed disabled:bg-[#EAE2D4] disabled:text-[#92959C]`} /></label>
             {form.eventType === "event" && (form.eventMode === "online" || form.eventMode === "hybrid") && (
               <label className="flex flex-col gap-1">{requiredLabel("Link event (Zoom/Meet/Stream)")}<input required type="url" value={form.eventLink} onChange={(e) => update("eventLink", e.target.value)} placeholder="https://..." className={getFieldClass("eventLink")} /></label>

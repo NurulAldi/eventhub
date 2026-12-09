@@ -7,7 +7,7 @@ import { checkRateLimit, createRateLimitErrorResponse, getClientIp } from "@/lib
 export async function POST(request: NextRequest) {
   try {
     const clientIp = getClientIp(request);
-    const rateLimit = checkRateLimit(`auth:resend-verification:${clientIp}`, 3, 60_000);
+    const rateLimit = await checkRateLimit(`auth:resend-verification:${clientIp}`, 3, 60_000);
     if (!rateLimit.success) {
       return createRateLimitErrorResponse(rateLimit);
     }

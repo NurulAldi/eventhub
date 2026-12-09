@@ -31,6 +31,8 @@ web-eventhub-final/
 │   │   │   └── users/
 │   │   │       ├── route.ts
 │   │   │       └── [id]/route.ts
+│   │   ├── cron/
+│   │   │   └── event-lifecycle/route.ts
 │   │   ├── auth/
 │   │   │   ├── login/route.ts
 │   │   │   ├── logout/route.ts
@@ -88,9 +90,16 @@ web-eventhub-final/
 │   │   └── wishlist-service.ts
 │   ├── validations/
 │   │   └── index.ts
+│   ├── migrations/
+│   │   ├── 001_event_schedule_and_archive.ts
+│   │   ├── 002_durable_jobs_and_rate_limits.ts
+│   │   └── 003_email_attempt_audit.ts
 │   ├── api.ts
 │   ├── auth.ts
 │   ├── db.ts
+│   ├── event-time.ts
+│   ├── event-lifecycle-jobs.ts
+│   ├── email-monetization.ts
 │   ├── email-verification.ts
 │   ├── event-lifecycle.ts
 │   ├── event-popularity.ts
@@ -98,7 +107,8 @@ web-eventhub-final/
 │   ├── rate-limit.ts
 │   ├── submissions.ts
 │   ├── tickets.ts
-│   └── wishlist.ts
+│   ├── wishlist.ts
+│   └── migrations.ts
 ├── public/
 │   ├── file.svg
 │   ├── globe.svg
@@ -110,6 +120,7 @@ web-eventhub-final/
 │   ├── dedupe-notifications.ts
 │   ├── hash-password.ts
 │   ├── init-db.ts
+│   ├── migrate-db.ts
 │   └── test-integration.ts
 ├── types/
 │   └── index.ts
@@ -123,6 +134,7 @@ web-eventhub-final/
 ├── package.json
 ├── proxy.ts
 ├── project-structure.md
+├── vercel.json
 └── tsconfig.json
 ```
 
@@ -143,12 +155,16 @@ web-eventhub-final/
 - `lib/api.ts`: wrapper fetch dari UI ke `/api/*`; jaga kontrak request/response di sini, bukan query database.
 - `lib/auth.ts`: sesi, cookie HTTP-only, verifikasi identitas/role, serta helper otorisasi server.
 - `lib/email-verification.ts`: pembuatan token verifikasi sekali pakai, penyimpanan hash, dan pengiriman email melalui Resend.
-- `lib/db.ts`: konfigurasi PostgreSQL, pool singleton, helper query dan inisialisasi skema idempoten. Skema tabel saat ini didefinisikan di file ini; jangan menambah query bisnis halaman di sini.
+- `lib/email-monetization.ts`, `lib/event-lifecycle-jobs.ts`: email lifecycle Resend, outbox tahan retry, audit eksekusi cron dan setiap attempt, serta pengarsipan event tanpa hard delete.
+- `lib/db.ts`: konfigurasi PostgreSQL, pool singleton, helper query dan inisialisasi skema dasar idempoten. Jangan menambah query bisnis halaman di sini.
+- `lib/migrations.ts`, `lib/migrations/`: runner migration berversi yang mencatat versi di `schema_migrations`; jalankan setelah inisialisasi skema dasar.
+- `lib/event-time.ts`: konversi waktu event Indonesia (WIB/WITA/WIT) ke timestamp serta validasi batas pengajuan 30 hari.
 - `lib/services/`: logika bisnis dan akses repository/query untuk event, registrasi, notifikasi, storage, dan wishlist. Pertahankan pemisahan dari HTTP.
+- `lib/services/registration-service.ts`: membuat dan membaca tiket/pendaftaran dari PostgreSQL; localStorage pada UI hanya cache/fallback. `event-service.ts` menolak hard delete event yang sudah memiliki registrasi agar foreign key cascade tidak menghapus tiket.
 - `lib/validations/`: schema Zod dan kontrak validasi request. Gunakan ulang schema pada Route Handler terkait.
 - `lib/event-lifecycle.ts`, `lib/event-popularity.ts`: fungsi domain murni terkait status dan popularitas event.
 - `lib/notifications.ts`, `lib/submissions.ts`, `lib/tickets.ts`, `lib/wishlist.ts`: helper state klien; sebagian menyimpan cache/state di `localStorage` dan menyinkronkannya dengan API. Jangan menganggap localStorage sebagai sumber data otoritatif atau menyimpan secret di sana.
-- `lib/rate-limit.ts`: helper pembatasan request.
+- `lib/rate-limit.ts`: fixed-window limiter PostgreSQL yang state-nya dibagi antar-instance; jangan menggantinya dengan penyimpanan `Map` per proses untuk tindakan sensitif.
 - `types/index.ts`: tipe domain lintas modul seperti event, user, dan registrasi. Hindari definisi tipe duplikat bila tipe bersama sudah ada.
 - `scripts/`: utilitas operasional dan integrasi DB; jangan dipanggil dari UI sebagai pengganti API.
 
@@ -159,6 +175,7 @@ web-eventhub-final/
 - `eslint.config.mjs`: konfigurasi ESLint Next.js Core Web Vitals dan TypeScript.
 - `next.config.ts`: konfigurasi Next.js, domain gambar yang diizinkan, dan Turbopack.
 - `proxy.ts`: pemeriksaan awal cookie untuk navigasi `/dashboard`; bukan batas keamanan. Route Handler tetap harus memeriksa user/role di server.
+- `vercel.json`: Vercel Cron harian untuk lifecycle event. `CRON_SECRET` harus disetel di environment Production.
 - `docker-compose.yml`: layanan PostgreSQL 16 lokal; credential default hanya untuk development dan harus dioverride untuk deployment.
 - `AGENTS.md`, `copilot_instructions.md`: instruksi kontribusi/AI. Ikuti bersama dokumen ini.
 - Environment rahasia seperti `DATABASE_URL`, `AUTH_SECRET`, `SUPABASE_SERVICE_ROLE_KEY` harus disediakan lewat environment lokal/deployment dan tidak boleh dikomit. Awalan `NEXT_PUBLIC_` hanya untuk nilai yang memang aman diekspos ke browser.
