@@ -171,6 +171,7 @@ Buka `.env.local` dan sesuaikan nilai `DATABASE_URL` dengan database Anda. Tamba
 ```env
 AUTH_SECRET="ganti-dengan-secret-acak-minimal-32-karakter"
 ```
+Jika menggunakan Docker Compose, salin template yang sama ke `.env` di direktori proyek karena Compose membaca `.env`, bukan `.env.local`. Ganti `POSTGRES_PASSWORD` dengan password unik yang kuat di kedua file, lalu gunakan password yang sudah di-URL-encode pada `DATABASE_URL`. Port database Compose hanya tersedia dari komputer lokal.
 Untuk verifikasi pendaftaran, isi konfigurasi Resend berikut di `.env.local`:
 ```env
 RESEND_API_KEY="re_..."
@@ -186,7 +187,7 @@ Pilih salah satu metode berikut:
   ```bash
   docker compose up -d
   ```
-  *Service PostgreSQL akan aktif di port `5432` dengan database `eventhub`.*
+  *Service PostgreSQL akan aktif hanya pada loopback komputer lokal di port `5432` dengan database `eventhub`. Pastikan `.env` sudah dikonfigurasi seperti di Langkah 3.*
 
 * **Opsi B: Menggunakan Service PostgreSQL Lokal**
   Pastikan service PostgreSQL di komputer Anda aktif dan database target sudah dibuat:
@@ -427,8 +428,8 @@ Format connection string PostgreSQL:
 DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE_NAME"
 
 # Konfigurasi Layanan Docker Lokal (Opsional jika pakai Docker)
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=postgrespassword
+POSTGRES_USER=eventhub
+POSTGRES_PASSWORD=REPLACE_WITH_A_UNIQUE_STRONG_PASSWORD
 POSTGRES_DB=eventhub
 POSTGRES_PORT=5432
 
