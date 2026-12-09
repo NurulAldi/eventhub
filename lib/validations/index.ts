@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EVENT_TIME_ZONES } from "@/lib/event-time";
+import { isHttpUrl } from "@/lib/http-url";
 
 /**
  * Format error Zod menjadi pesan ringkas dalam Bahasa Indonesia
@@ -151,7 +152,13 @@ export const createEventSchema = z.object({
   institution: z.string().trim().optional(),
   organizerContact: z.string().trim().optional(),
   registrationDeadline: z.string().trim().optional(),
-  registrationUrl: z.string().trim().optional(),
+  registrationUrl: z
+    .string()
+    .trim()
+    .optional()
+    .refine((value) => !value || isHttpUrl(value), {
+      message: "URL registrasi harus menggunakan HTTP atau HTTPS.",
+    }),
   descriptionBlocks: z.array(z.any()).max(10, { message: "Maksimal 10 blok konten." }).optional().default([]),
   requirements: z.array(z.string()).optional().default([]),
   purpose: z.string().optional(),

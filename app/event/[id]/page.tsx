@@ -13,6 +13,7 @@ import { Event, RegisteredEvent } from "@/types";
 import { isEventInWishlist, pruneWishlistIds, subscribeToWishlist, toggleWishlist } from "@/lib/wishlist";
 import { getPopularityLabel } from "@/lib/event-popularity";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
+import { isHttpUrl } from "@/lib/http-url";
 import { addRegisteredTicket, getRegisteredTickets, isEventRegistered, removeRegisteredTickets, subscribeToTickets } from "@/lib/tickets";
 const EventLocationPreview = dynamic(() => import("@/components/EventLocationPreview"), { ssr: false });
 
@@ -29,6 +30,10 @@ function EventDetailContent({ params }: Props) {
 
   // State
   const [event, setEvent] = useState<Event | null>(null);
+  const safeRegistrationUrl =
+    event?.registrationUrl && isHttpUrl(event.registrationUrl)
+      ? event.registrationUrl
+      : null;
   const [relatedEvents, setRelatedEvents] = useState<Event[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [notFound, setNotFound] = useState<boolean>(false);
@@ -676,7 +681,7 @@ function EventDetailContent({ params }: Props) {
               </div>
 
               {/* Link Event (untuk event online/hybrid) */}
-              {(event.eventMode === "online" || event.eventMode === "hybrid") && event.registrationUrl && (
+              {(event.eventMode === "online" || event.eventMode === "hybrid") && safeRegistrationUrl && (
                 <div className="flex items-start gap-3 p-1">
                   <div className="w-8 h-8 rounded-lg bg-purple-100/70 text-purple-700 flex items-center justify-center shrink-0 mt-0.5">
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -686,12 +691,12 @@ function EventDetailContent({ params }: Props) {
                   <div className="min-w-0">
                     <span className="text-[11px] font-medium text-gray-400 block">Link Event</span>
                     <a
-                      href={event.registrationUrl}
+                      href={safeRegistrationUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-xs sm:text-sm font-bold text-purple-700 block truncate hover:underline"
                     >
-                      {event.registrationUrl}
+                      {safeRegistrationUrl}
                     </a>
                   </div>
                 </div>
@@ -1014,7 +1019,7 @@ function EventDetailContent({ params }: Props) {
                       </div>
                     )}
 
-                    {(event.eventMode === "online" || event.eventMode === "hybrid") && event.registrationUrl && (
+                    {(event.eventMode === "online" || event.eventMode === "hybrid") && safeRegistrationUrl && (
                       <div className="p-4 rounded-xl bg-purple-50/70 border border-purple-200/80 flex items-start gap-3">
                         <div className="w-9 h-9 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0">
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1024,12 +1029,12 @@ function EventDetailContent({ params }: Props) {
                         <div>
                           <h4 className="font-bold text-purple-900 text-sm">Link Event (Online/Hybrid)</h4>
                           <a
-                            href={event.registrationUrl}
+                            href={safeRegistrationUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-sm text-purple-800 font-medium hover:underline break-all"
                           >
-                            {event.registrationUrl}
+                            {safeRegistrationUrl}
                           </a>
                           <p className="text-xs text-purple-600 mt-0.5">Klik untuk bergabung ke event secara online</p>
                         </div>

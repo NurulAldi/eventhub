@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { apiGetEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
 import { Event, EventStatus } from "@/types";
 import { useAuth } from "@/context/AuthContext";
+import { isHttpUrl } from "@/lib/http-url";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -21,6 +22,10 @@ export default function AdminDashboardPage() {
   const [selectedStatus, setSelectedStatus] = useState("Semua");
 
   const [viewDetailEvent, setViewDetailEvent] = useState<Event | null>(null);
+  const safeRegistrationUrl =
+    viewDetailEvent?.registrationUrl && isHttpUrl(viewDetailEvent.registrationUrl)
+      ? viewDetailEvent.registrationUrl
+      : null;
   const [revisionNote, setRevisionNote] = useState<{ event: Event; note: string } | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
@@ -544,9 +549,9 @@ export default function AdminDashboardPage() {
                 <div hidden={viewDetailEvent.eventType === "information"} className="space-y-1 sm:col-span-2">
                   <label className="font-bold text-[#29374A]">Link Pendaftaran</label>
                   <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
-                    {viewDetailEvent.registrationUrl ? (
-                      <a href={viewDetailEvent.registrationUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
-                        {viewDetailEvent.registrationUrl}
+                    {safeRegistrationUrl ? (
+                      <a href={safeRegistrationUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+                        {safeRegistrationUrl}
                       </a>
                     ) : "-"}
                   </p>

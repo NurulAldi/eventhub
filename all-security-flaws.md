@@ -1,4 +1,4 @@
-# Laporan Audit Keamanan — Langkah 1, 2 & 3
+# Laporan Audit Keamanan — Langkah 1–4
 
 **Cakupan:** Pemetaan struktur proyek serta audit konfigurasi environment/security, konfigurasi Next.js, proxy/middleware, autentikasi dan manajemen sesi (login, registrasi, JWT/cookie), verifikasi email, serta alur reset password/OAuth yang terkait.
 
@@ -267,3 +267,132 @@ Tidak ditemukan SQL/NoSQL injection, eksploit unrestricted file upload, atau SSR
 - `components/EventCard.tsx`
 - `components/EventLocationPicker.tsx`
 - `components/EventLocationPreview.tsx`
+
+## Langkah 4 — Audit Frontend / Client-side
+
+**Cakupan:** Pembacaan penuh kode browser/client untuk memeriksa XSS, CSRF, dan kebocoran data sensitif.
+
+### Ringkasan temuan
+
+| # | Severity | File | Lines | Vulnerability | Confidence |
+|---|----------|------|-------|---------------|------------|
+| 1 | 🟠 HIGH | `app/event/[id]/page.tsx` | 689, 1027 | XSS melalui URL registrasi dengan skema `javascript:` (CWE-79) | 9/10 |
+
+### Temuan 1 — URL registrasi event tidak membatasi skema
+
+- **Severity:** High
+- **File & Baris:** `app/event/[id]/page.tsx:689, 1027`; tautan serupa pada tampilan admin: `app/dashboard/page.tsx:548`; input disimpan tanpa pembatasan skema pada `lib/validations/index.ts:154`.
+- **Kerentanan:** Cross-Site Scripting (XSS) melalui URL berbahaya — CWE-79.
+- **Bukti & Analisis:** Tautan menggunakan URL dari data event secara langsung:
+
+  ```tsx
+  <a
+    href={event.registrationUrl}
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+  ```
+
+  Schema hanya memastikan nilainya string:
+
+  ```ts
+  registrationUrl: z.string().trim().optional(),
+  ```
+
+  Pengguna yang mengajukan event dapat memasukkan URL `javascript:`. Setelah event disetujui dan dipublikasikan, klik pada tautan menjalankan script dalam origin EventHub. `noopener noreferrer` tidak mencegah eksekusi skema tersebut. Script yang berjalan dapat bertindak sebagai pengguna yang mengeklik, termasuk mengirim request API yang terautentikasi dan membaca data yang tersedia bagi pengguna itu.
+- **Perbaikan (Remediation):** Validasi di server saat create dan update agar hanya skema `http:` dan `https:` yang diterima; di sisi client, render tautan hanya jika URL lolos validasi yang sama. Contoh helper:
+
+  ```ts
+  function isHttpUrl(value: string): boolean {
+    try {
+      const protocol = new URL(value).protocol;
+      return protocol === "http:" || protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+  ```
+
+  Terapkan helper pada validasi `registrationUrl` untuk create/update dan periksa kembali sebelum menyetel `href`. Jangan mengandalkan `rel="noopener noreferrer"` sebagai mitigasi XSS.
+- **Status:** Diperbaiki. `registrationUrl` sekarang dibatasi ke HTTP/HTTPS pada schema create/update, dan halaman detail serta dashboard admin memeriksa ulang URL sebelum merender tautan untuk melindungi data lama yang sudah tersimpan.
+- **Verifikasi:** Regression test URL, lint, TypeScript check, dan `npm run build` lulus. Unit test: 9 lulus.
+
+### Catatan CSRF dan kebocoran data
+
+- **CSRF:** Tidak ada CSRF terkonfirmasi. Cookie sesi menggunakan `HttpOnly` dan `SameSite=Lax`; endpoint mutasi yang ditinjau umumnya memerlukan JSON, yang membatasi pengiriman form lintas situs biasa. Risiko dari sibling subdomain yang dianggap same-site bergantung pada konfigurasi domain/deployment dan bukan temuan terkonfirmasi.
+- **XSS sink lain:** Tidak ditemukan penggunaan `dangerouslySetInnerHTML` atau `innerHTML`, maupun temuan XSS terkonfirmasi lain di luar URL registrasi.
+- **Data sensitif:** Tidak ditemukan kebocoran tambahan yang terkonfirmasi melalui client bundle, respons API, browser storage, atau log.
+
+### Daftar File yang Sudah Dibaca Penuh — Langkah 4
+
+**Frontend pages, layouts, dan styles**
+
+- `app/dashboard/layout.tsx`
+- `app/dashboard/page.tsx`
+- `app/dashboard/pengguna/page.tsx`
+- `app/event/page.tsx`
+- `app/event/[id]/page.tsx`
+- `app/kalender/page.tsx`
+- `app/layout.tsx`
+- `app/login/page.tsx`
+- `app/notifikasi/page.tsx`
+- `app/page.tsx`
+- `app/pengajuan-event/page.tsx`
+- `app/profil/page.tsx`
+- `app/register/page.tsx`
+- `app/verifikasi-email/page.tsx`
+- `app/globals.css`
+
+**Components dan context**
+
+- `components/AdminSidebar.tsx`
+- `components/EventCard.tsx`
+- `components/EventLocationPicker.tsx`
+- `components/EventLocationPreview.tsx`
+- `components/Footer.tsx`
+- `components/Navbar.tsx`
+- `components/NotificationBootstrap.tsx`
+- `context/AuthContext.tsx`
+
+**Client libraries dan types**
+
+- `lib/api.ts`
+- `lib/auth.ts`
+- `lib/event-lifecycle.ts`
+- `lib/event-popularity.ts`
+- `lib/event-time.ts`
+- `lib/notifications.ts`
+- `lib/submissions.ts`
+- `lib/tickets.ts`
+- `lib/wishlist.ts`
+- `types/index.ts`
+
+**Server routes/config yang dibaca sebagai konteks**
+
+- `app/api/admin/notifications/route.ts`
+- `app/api/admin/stats/route.ts`
+- `app/api/admin/users/route.ts`
+- `app/api/admin/users/[id]/route.ts`
+- `app/api/auth/login/route.ts`
+- `app/api/auth/logout/route.ts`
+- `app/api/auth/me/route.ts`
+- `app/api/auth/register/route.ts`
+- `app/api/auth/resend-verification/route.ts`
+- `app/api/auth/verify-email/route.ts`
+- `app/api/events/route.ts`
+- `app/api/events/[id]/route.ts`
+- `app/api/events/[id]/registrations/route.ts`
+- `app/api/notifications/route.ts`
+- `app/api/uploads/route.ts`
+- `app/api/user/preferences/route.ts`
+- `app/api/user/profile/route.ts`
+- `app/api/user/registrations/route.ts`
+- `app/api/user/submissions/route.ts`
+- `app/api/user/wishlist/route.ts`
+- `next.config.ts`
+- `proxy.ts`
+
+**Dibaca sebagian untuk menelusuri sumber data URL (bukan file client):**
+
+- `lib/services/event-service.ts` — bagian pemetaan, visibilitas/listing, dan update event.
+- `lib/validations/index.ts` — bagian schema create dan update event.
