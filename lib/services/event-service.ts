@@ -4,6 +4,7 @@
  */
 
 import { getPool, query, queryOne } from "@/lib/db";
+import { PROMOTION_LABEL_COLUMNS, buildPromotionOrderSql } from "@/lib/monetization/promotion-rules";
 import {
   associateEventStorageAssets,
   deleteStorageObjectPaths,
@@ -81,6 +82,10 @@ export interface DatabaseEventRow {
   event_starts_at?: Date | string | null;
   event_ends_at?: Date | string | null;
   archived_at?: Date | string | null;
+  listing_expires_at?: Date | string | null;
+  archive_expires_at?: Date | string | null;
+  promo_type?: "pin" | "featured" | null;
+  promo_category?: string | null;
   location: string;
   latitude?: number | null;
   longitude?: number | null;
@@ -169,6 +174,11 @@ export function mapRowToEvent(row: DatabaseEventRow): Event {
     eventStartsAt: row.event_starts_at ? new Date(row.event_starts_at).toISOString() : undefined,
     eventEndsAt: row.event_ends_at ? new Date(row.event_ends_at).toISOString() : undefined,
     archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : undefined,
+    listingExpiresAt: row.listing_expires_at ? new Date(row.listing_expires_at).toISOString() : undefined,
+    archiveExpiresAt: row.archive_expires_at ? new Date(row.archive_expires_at).toISOString() : undefined,
+    promotion: row.promo_type
+      ? { type: row.promo_type, category: row.promo_category ?? undefined }
+      : undefined,
     location: row.location,
     latitude: row.latitude != null ? Number(row.latitude) : undefined,
     longitude: row.longitude != null ? Number(row.longitude) : undefined,
@@ -410,7 +420,9 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
   let paramIndex = 1;
 
   // Filter Kategori
+  let categoryParamIndex: number | undefined;
   if (filters.category && filters.category !== "Semua") {
+    categoryParamIndex = paramIndex;
     conditions.push(`LOWER(category) = LOWER($${paramIndex++})`);
     params.push(filters.category);
   }
@@ -455,13 +467,13 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
       event_type = 'information'
       OR (
         event_ends_at IS NOT NULL
-        AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+        AND COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP
       )
     )`;
   const deadlineStatusClause = `event_type = 'event'
     AND archived_at IS NULL
     AND event_ends_at IS NOT NULL
-    AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+    AND COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP
     AND status IN ('active', 'published')
     AND (
       CASE
@@ -496,7 +508,9 @@ export async function getAllEvents(filters: EventFilters = {}): Promise<Event[]>
     orderClause = `ORDER BY ${openStatusFirst}, COALESCE(activated_at, updated_at, created_at) DESC NULLS LAST, date DESC`;
   }
 
-  const sql = `SELECT * FROM events ${combinedWhereClause} ${orderClause};`;
+  // Ranking promosi berbayar yang sama untuk semua daftar publik (Featured / Pin).
+  orderClause = orderClause.replace("ORDER BY ", `ORDER BY ${buildPromotionOrderSql(categoryParamIndex)}, `);
+  const sql = `SELECT *, ${PROMOTION_LABEL_COLUMNS} FROM events ${combinedWhereClause} ${orderClause};`;
   const rows = await query<DatabaseEventRow>(sql, params);
 
   return rows.map(mapRowToEvent);
@@ -538,7 +552,7 @@ export async function getVisibleEventById(
                  event_type = 'information'
                  OR (
                    event_ends_at IS NOT NULL
-                   AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+                   AND COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP
                  )
                )
              )
@@ -555,7 +569,7 @@ export async function getVisibleEventById(
              event_type = 'information'
              OR (
                event_ends_at IS NOT NULL
-               AND event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+               AND COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP
              )
            )
          LIMIT 1`,

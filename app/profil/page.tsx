@@ -557,6 +557,22 @@ export default function ProfilePage() {
                 Edit Event
               </Link>
           )}
+            {submissionStatus === "active" && (
+              <Link
+                href={`/promosi/${encodeURIComponent(submittedEvent.id)}`}
+                className="inline-flex w-fit px-4 py-2 border border-[#315E9E] text-[#315E9E] text-xs font-bold rounded-md hover:bg-[#EEF3FA] transition"
+              >
+                Promosikan Event
+              </Link>
+            )}
+            {submissionStatus === "completed" && !submittedEvent.archivedAt && (
+              <Link
+                href={`/perpanjang/${encodeURIComponent(submittedEvent.id)}`}
+                className="inline-flex w-fit px-4 py-2 border border-[#315E9E] text-[#315E9E] text-xs font-bold rounded-md hover:bg-[#EEF3FA] transition"
+              >
+                Perpanjang Masa Tampil
+              </Link>
+            )}
             {["needs_revision", "pending_review"].includes(submissionStatus) && (
               <Link
                 href={`/pengajuan-event?edit=${encodeURIComponent(submittedEvent.id)}`}

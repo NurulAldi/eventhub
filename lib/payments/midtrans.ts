@@ -150,3 +150,49 @@ export function parseMidtransTime(value?: string | null): Date | null {
 export function getPaidAt(status: MidtransStatus): Date | null {
   return parseMidtransTime(status.settlement_time) ?? parseMidtransTime(status.transaction_time);
 }
+
+export interface MidtransRefundResult {
+  ok: boolean;
+  refundId: string | null;
+  message: string;
+}
+
+/**
+ * Refund via API Midtrans. Tidak semua metode pembayaran mendukung refund API
+ * (mis. sebagian transfer bank); jika ditolak, admin memprosesnya lewat dashboard
+ * Midtrans lalu menandai refund sebagai dikonfirmasi manual.
+ * `refundKey` membuat permintaan idempoten di sisi Midtrans.
+ */
+export async function requestMidtransRefund(input: {
+  orderId: string;
+  amount: number;
+  reason: string;
+  refundKey: string;
+}): Promise<MidtransRefundResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE()}/v2/${encodeURIComponent(input.orderId)}/refund`, {
+      method: "POST",
+      headers: { Authorization: authHeader(), "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        refund_key: input.refundKey,
+        amount: input.amount,
+        reason: input.reason.slice(0, 200),
+      }),
+      signal: AbortSignal.timeout(15_000),
+      cache: "no-store",
+    });
+  } catch {
+    return { ok: false, refundId: null, message: "Koneksi ke Midtrans terputus; status refund tidak diketahui." };
+  }
+  const data = await response.json().catch(() => ({}));
+  const code = String(data.status_code ?? response.status);
+  if (code === "200") {
+    return {
+      ok: true,
+      refundId: data.refund_chargeback_id != null ? String(data.refund_chargeback_id) : input.refundKey,
+      message: data.status_message ?? "OK",
+    };
+  }
+  return { ok: false, refundId: null, message: `Midtrans ${code}: ${data.status_message ?? "refund ditolak"}` };
+}

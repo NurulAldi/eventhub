@@ -65,7 +65,8 @@ async function archiveExpiredEvents(): Promise<number> {
        FROM events
        WHERE event_type = 'event'
          AND archived_at IS NULL
-         AND event_ends_at <= CURRENT_TIMESTAMP - INTERVAL '8 days'
+         AND COALESCE(archive_expires_at, event_ends_at + INTERVAL '8 days') <= CURRENT_TIMESTAMP
+         AND event_ends_at IS NOT NULL
        ORDER BY event_ends_at, id
        LIMIT 500
        FOR UPDATE SKIP LOCKED

@@ -1,6 +1,22 @@
 import type { PoolClient } from "pg";
 import { getPool, query, queryOne } from "@/lib/db";
 import { grantPostingAccess } from "@/lib/monetization/entitlements";
+import { enqueuePaymentEmail, tryDeliverPaymentEmails } from "@/lib/monetization/payment-emails";
+import {
+  PromotionError,
+  PROMOTION_EVENT_COLUMNS,
+  activatePromotionForOrder,
+  assertCanReserve,
+  cancelReservationForOrder,
+  createReservation,
+  type PromotionEventRow,
+} from "@/lib/monetization/promotions";
+import { promotionKindToType, type PromotionType } from "@/lib/monetization/promotion-rules";
+import {
+  computeExtensionWindow,
+  getExtensionEligibility,
+  type ListingState,
+} from "@/lib/monetization/listing";
 import {
   canTransition,
   decideOutcome,
@@ -82,7 +98,7 @@ function toView(row: OrderRow): OrderView {
 }
 
 /** Ubah status lewat state machine; tidak ada update status bebas. */
-async function transitionOrder(
+export async function transitionOrder(
   client: PoolClient,
   orderId: string,
   from: OrderStatus,
@@ -105,6 +121,9 @@ async function transitionOrder(
      VALUES ($1, $2, $3, $4)`,
     [orderId, from, to, reason]
   );
+  if (to === "failed" || to === "cancelled" || to === "expired") {
+    await cancelReservationForOrder(client, orderId);
+  }
 }
 
 /** Kedaluwarsakan order pending yang melewati batas waktu (dipanggil lazy dan oleh cron). */
@@ -139,7 +158,35 @@ interface CheckoutInput {
   sku: string;
   idempotencyKey?: string | null;
   finishUrl?: string;
+  /** Wajib untuk produk listing_extension; diabaikan untuk akses posting. */
+  eventId?: string | null;
 }
+
+interface ListingEventRow {
+  id: string;
+  created_by: string | null;
+  event_type: string | null;
+  status: string;
+  event_ends_at: Date | string | null;
+  listing_expires_at: Date | string | null;
+  archive_expires_at: Date | string | null;
+  archived_at: Date | string | null;
+}
+
+function toListingState(row: ListingEventRow): ListingState {
+  const d = (v: Date | string | null) => (v ? new Date(v) : null);
+  return {
+    eventType: row.event_type,
+    status: row.status,
+    eventEndsAt: d(row.event_ends_at),
+    listingExpiresAt: d(row.listing_expires_at),
+    archiveExpiresAt: d(row.archive_expires_at),
+    archivedAt: d(row.archived_at),
+  };
+}
+
+const LISTING_EVENT_COLUMNS = `id, created_by, event_type, status, event_ends_at,
+  listing_expires_at, archive_expires_at, archived_at`;
 
 export async function createCheckoutOrder(
   input: CheckoutInput
@@ -161,8 +208,52 @@ export async function createCheckoutOrder(
       )
     ).rows[0];
     if (!product) throw new CheckoutError("Produk tidak ditemukan.", 404);
-    if (product.kind !== "posting_access") {
+    if (
+      product.kind !== "posting_access" &&
+      product.kind !== "listing_extension" &&
+      !promotionKindToType(product.kind)
+    ) {
       throw new CheckoutError("Produk ini belum tersedia untuk dibeli.", 400);
+    }
+
+    const promoType: PromotionType | null = promotionKindToType(product.kind);
+    let promoEvent: PromotionEventRow | null = null;
+    let eventId: string | null = null;
+    if (promoType) {
+      if (typeof input.eventId !== "string" || !input.eventId) {
+        throw new CheckoutError("eventId wajib untuk promosi.", 400);
+      }
+      promoEvent =
+        (
+          await client.query<PromotionEventRow>(
+            `SELECT ${PROMOTION_EVENT_COLUMNS} FROM events WHERE id = $1 FOR SHARE`,
+            [input.eventId]
+          )
+        ).rows[0] ?? null;
+      if (!promoEvent || promoEvent.created_by !== input.user.id) {
+        throw new CheckoutError("Event tidak ditemukan.", 404);
+      }
+      eventId = promoEvent.id;
+    }
+    if (product.kind === "listing_extension") {
+      if (typeof input.eventId !== "string" || !input.eventId) {
+        throw new CheckoutError("eventId wajib untuk perpanjangan masa tampil.", 400);
+      }
+      const event = (
+        await client.query<ListingEventRow>(
+          `SELECT ${LISTING_EVENT_COLUMNS} FROM events WHERE id = $1 FOR SHARE`,
+          [input.eventId]
+        )
+      ).rows[0];
+      // 404 yang sama untuk event milik orang lain agar keberadaannya tidak bocor.
+      if (!event || event.created_by !== input.user.id) {
+        throw new CheckoutError("Event tidak ditemukan.", 404);
+      }
+      const eligibility = getExtensionEligibility(toListingState(event), new Date());
+      if (!eligibility.eligible) {
+        throw new CheckoutError(eligibility.message ?? "Event tidak dapat diperpanjang.", 409);
+      }
+      eventId = event.id;
     }
 
     const key = input.idempotencyKey?.trim();
@@ -183,14 +274,25 @@ export async function createCheckoutOrder(
       await client.query<OrderRow>(
         `SELECT * FROM orders
           WHERE user_id = $1 AND product_id = $2 AND status = 'pending'
+            AND event_id IS NOT DISTINCT FROM $3
             AND expires_at > CURRENT_TIMESTAMP AND provider_redirect_url IS NOT NULL
           ORDER BY created_at DESC LIMIT 1`,
-        [input.user.id, product.id]
+        [input.user.id, product.id, eventId]
       )
     ).rows[0];
     if (pending) {
       await client.query("COMMIT");
       return { order: toView(pending), reused: true };
+    }
+
+    // Kapasitas & kelayakan dicek (dengan advisory lock) sebelum order dibuat / uang diminta.
+    if (promoType && promoEvent) {
+      try {
+        await assertCanReserve(client, promoEvent, promoType, product.duration_days);
+      } catch (error) {
+        if (error instanceof PromotionError) throw new CheckoutError(error.message, error.status);
+        throw error;
+      }
     }
 
     snapshot = {
@@ -202,8 +304,8 @@ export async function createCheckoutOrder(
     };
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO orders
-         (user_id, product_id, product_snapshot, amount_idr, currency, idempotency_key, expires_at)
-       VALUES ($1, $2, $3::jsonb, $4, 'IDR', $5,
+         (user_id, product_id, product_snapshot, amount_idr, currency, idempotency_key, event_id, expires_at)
+       VALUES ($1, $2, $3::jsonb, $4, 'IDR', $5, $7,
                CURRENT_TIMESTAMP + ($6 * INTERVAL '1 minute'))
        RETURNING id`,
       [
@@ -213,6 +315,7 @@ export async function createCheckoutOrder(
         product.price_idr,
         key || `auto:${crypto.randomUUID()}`,
         ORDER_TTL_MINUTES,
+        eventId,
       ]
     );
     orderId = inserted.rows[0].id;
@@ -221,6 +324,15 @@ export async function createCheckoutOrder(
        VALUES ($1, NULL, 'pending', 'Order dibuat')`,
       [orderId]
     );
+    if (promoType && promoEvent) {
+      await createReservation(client, {
+        eventId: promoEvent.id,
+        orderId,
+        type: promoType,
+        category: promoEvent.category,
+        durationDays: product.duration_days,
+      });
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -374,12 +486,26 @@ export async function applyProviderStatus(status: MidtransStatus): Promise<Apply
         outcome.target === "paid" || outcome.target === "paid_late" ? getPaidAt(status) : null
       );
       if (outcome.grantBenefit) {
-        await fulfillOrder(client, { ...order, status: outcome.target });
+        await fulfillOrder(client, { ...order, status: outcome.target }, getPaidAt(status) ?? new Date());
+      }
+      // Email dijadwalkan di outbox pada transaksi yang sama; dikirim setelah commit.
+      const finalStatus = (
+        await client.query<{ status: string }>("SELECT status FROM orders WHERE id = $1", [order.id])
+      ).rows[0]?.status;
+      if (outcome.target === "paid" && finalStatus === "paid") {
+        await enqueuePaymentEmail(client, order.id, "payment_success");
+      } else if (outcome.target === "paid" && finalStatus === "refund_pending") {
+        await enqueuePaymentEmail(client, order.id, "payment_review");
+      } else if (outcome.target === "paid_late") {
+        await enqueuePaymentEmail(client, order.id, "payment_late");
       }
     }
 
     await client.query("COMMIT");
-    if (outcome.target) return "transitioned";
+    if (outcome.target) {
+      await tryDeliverPaymentEmails();
+      return "transitioned";
+    }
     return outcome.needsReview ? "review" : "no_change";
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -390,8 +516,16 @@ export async function applyProviderStatus(status: MidtransStatus): Promise<Apply
 }
 
 /** Berikan manfaat produk tepat satu kali per (order, benefit_type). */
-async function fulfillOrder(client: PoolClient, order: OrderRow): Promise<void> {
+async function fulfillOrder(client: PoolClient, order: OrderRow, paidAt: Date): Promise<void> {
   const snapshot = order.product_snapshot;
+  if (snapshot.kind === "listing_extension") {
+    await fulfillListingExtension(client, order, paidAt);
+    return;
+  }
+  if (snapshot.kind === "category_pin" || snapshot.kind === "featured") {
+    await fulfillPromotion(client, order, paidAt);
+    return;
+  }
   if (snapshot.kind !== "posting_access") {
     await client.query(
       `UPDATE orders SET needs_review = TRUE, review_reason = $2 WHERE id = $1`,
@@ -420,6 +554,94 @@ async function fulfillOrder(client: PoolClient, order: OrderRow): Promise<void> 
   await client.query(
     "UPDATE order_fulfillments SET reference_id = $3 WHERE order_id = $1 AND benefit_type = $2",
     [order.id, "posting_access", grant.entitlementId]
+  );
+}
+
+/**
+ * Aktifkan Pin/Featured sejak waktu bayar. Jika slot sudah penuh atau event tidak lagi
+ * layak saat callback tiba, manfaat tidak diberikan dan order masuk refund_pending.
+ */
+async function fulfillPromotion(client: PoolClient, order: OrderRow, paidAt: Date): Promise<void> {
+  const claimed = await client.query(
+    `INSERT INTO order_fulfillments (order_id, benefit_type, reference_id)
+     VALUES ($1, 'promotion', $2)
+     ON CONFLICT (order_id, benefit_type) DO NOTHING RETURNING order_id`,
+    [order.id, order.event_id]
+  );
+  if (!claimed.rowCount) return;
+
+  const result = await activatePromotionForOrder(client, order.id, paidAt);
+  if (!result.ok) {
+    // Batalkan klaim agar tidak tercatat sebagai manfaat yang sudah diberikan.
+    await client.query(
+      "DELETE FROM order_fulfillments WHERE order_id = $1 AND benefit_type = 'promotion'",
+      [order.id]
+    );
+    await transitionOrder(client, order.id, "paid", "refund_pending", `Promosi tidak dapat diaktifkan: ${result.reason}`);
+    await client.query(
+      `UPDATE orders SET needs_review = TRUE, review_reason = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [order.id, `Promosi tidak dapat diaktifkan; refund perlu diproses. ${result.reason}`]
+    );
+  }
+}
+
+/**
+ * Perpanjangan masa tampil: listing_expires_at dan archive_expires_at diubah atomik
+ * dalam transaksi pembayaran. Status event dan pendaftaran tidak disentuh.
+ * Jika event sudah tidak memenuhi syarat saat dibayar (diarsipkan/masa tenggang habis),
+ * manfaat tidak diberikan dan order dialihkan ke refund_pending untuk ditinjau.
+ */
+async function fulfillListingExtension(
+  client: PoolClient,
+  order: OrderRow,
+  paidAt: Date
+): Promise<void> {
+  const flagReview = async (reason: string) => {
+    await client.query(
+      `UPDATE orders SET needs_review = TRUE, review_reason = $2, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1`,
+      [order.id, reason]
+    );
+  };
+
+  if (!order.event_id) {
+    await flagReview("Order perpanjangan tanpa event.");
+    return;
+  }
+  const event = (
+    await client.query<ListingEventRow>(
+      `SELECT ${LISTING_EVENT_COLUMNS} FROM events WHERE id = $1 FOR UPDATE`,
+      [order.event_id]
+    )
+  ).rows[0];
+  const state = event ? toListingState(event) : null;
+  const eligibility = state ? getExtensionEligibility(state, paidAt) : null;
+  if (!event || !state || !eligibility?.eligible) {
+    await transitionOrder(
+      client,
+      order.id,
+      "paid",
+      "refund_pending",
+      `Event tidak memenuhi syarat perpanjangan saat dibayar: ${eligibility?.message ?? "event tidak ada"}`
+    );
+    await flagReview("Perpanjangan tidak dapat diberikan; refund perlu diproses.");
+    return;
+  }
+
+  const claimed = await client.query(
+    `INSERT INTO order_fulfillments (order_id, benefit_type, reference_id)
+     VALUES ($1, 'listing_extension', $2)
+     ON CONFLICT (order_id, benefit_type) DO NOTHING RETURNING order_id`,
+    [order.id, event.id]
+  );
+  if (!claimed.rowCount) return;
+
+  const window = computeExtensionWindow(state, paidAt, order.product_snapshot.durationDays);
+  await client.query(
+    `UPDATE events
+        SET listing_expires_at = $2, archive_expires_at = $3, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1`,
+    [event.id, window.listingExpiresAt, window.archiveExpiresAt]
   );
 }
 

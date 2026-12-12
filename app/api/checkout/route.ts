@@ -4,13 +4,13 @@ import { CheckoutError, createCheckoutOrder } from "@/lib/monetization/orders";
 import { isMidtransConfigured } from "@/lib/payments/midtrans";
 import { checkRateLimit, createRateLimitErrorResponse } from "@/lib/rate-limit";
 
-/** POST /api/checkout { sku } — nominal selalu dari database, bukan dari browser. */
+/** POST /api/checkout { sku, eventId? } — nominal selalu dari database, bukan dari browser. */
 export async function POST(request: NextRequest) {
   try {
     const user = await requireUser();
     if (user.role !== "user") {
       return NextResponse.json(
-        { error: "Pembelian akses posting hanya untuk akun pengguna." },
+        { error: "Pembelian hanya untuk akun pengguna." },
         { status: 403 }
       );
     }
@@ -26,6 +26,10 @@ export async function POST(request: NextRequest) {
     if (typeof sku !== "string" || !/^[a-z0-9_]{1,64}$/.test(sku)) {
       return NextResponse.json({ error: "SKU tidak valid." }, { status: 400 });
     }
+    const eventId = body?.eventId;
+    if (eventId !== undefined && (typeof eventId !== "string" || eventId.length > 64)) {
+      return NextResponse.json({ error: "eventId tidak valid." }, { status: 400 });
+    }
     const idempotencyKey = request.headers.get("idempotency-key");
     if (idempotencyKey && idempotencyKey.length > 100) {
       return NextResponse.json({ error: "Idempotency-Key terlalu panjang." }, { status: 400 });
@@ -35,8 +39,11 @@ export async function POST(request: NextRequest) {
     const { order, reused } = await createCheckoutOrder({
       user,
       sku,
+      eventId,
       idempotencyKey,
-      finishUrl: appUrl ? `${appUrl}/langganan` : undefined,
+      finishUrl: appUrl
+        ? `${appUrl}${eventId ? `/${sku.startsWith("extend_") ? "perpanjang" : "promosi"}/${encodeURIComponent(eventId)}` : "/langganan"}`
+        : undefined,
     });
     return NextResponse.json({ order, reused }, { status: reused ? 200 : 201 });
   } catch (error) {

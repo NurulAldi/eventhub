@@ -6,6 +6,9 @@ import { up as addPendingEmailChange } from "@/lib/migrations/004_pending_email_
 import { up as addEventStorageAssets } from "@/lib/migrations/005_event_storage_assets";
 import { up as addProductsAndEntitlements } from "@/lib/migrations/006_products_and_entitlements";
 import { up as addOrdersAndPayments } from "@/lib/migrations/007_orders_and_payments";
+import { up as addPaidListingWindow } from "@/lib/migrations/008_paid_listing_window";
+import { up as addEventPromotions } from "@/lib/migrations/009_event_promotions";
+import { up as addPaymentOperations } from "@/lib/migrations/010_payment_operations";
 
 const MIGRATIONS = [
   { version: "001_event_schedule_and_archive", up: addEventScheduleAndArchive },
@@ -15,6 +18,9 @@ const MIGRATIONS = [
   { version: "005_event_storage_assets", up: addEventStorageAssets },
   { version: "006_products_and_entitlements", up: addProductsAndEntitlements },
   { version: "007_orders_and_payments", up: addOrdersAndPayments },
+  { version: "008_paid_listing_window", up: addPaidListingWindow },
+  { version: "009_event_promotions", up: addEventPromotions },
+  { version: "010_payment_operations", up: addPaymentOperations },
 ];
 
 const MIGRATION_LOCK_ID = 74_351_910_271;

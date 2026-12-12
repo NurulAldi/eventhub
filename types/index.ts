@@ -40,6 +40,11 @@ export interface Event {
   eventStartsAt?: string;
   eventEndsAt?: string;
   archivedAt?: string;
+  /** Terisi setelah perpanjangan masa tampil dibayar; kosong = kebijakan bawaan. */
+  listingExpiresAt?: string;
+  archiveExpiresAt?: string;
+  /** Penempatan promosi berbayar yang sedang aktif (hanya pada daftar publik). */
+  promotion?: { type: "pin" | "featured"; category?: string };
   location: string;
   latitude?: number;
   longitude?: number;

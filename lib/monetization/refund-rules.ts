@@ -1,0 +1,53 @@
+import { canTransition, type OrderStatus } from "@/lib/monetization/order-state";
+
+/** Aturan refund (murni, dapat diuji). Nominal dalam rupiah bulat. */
+
+const REFUNDABLE: readonly OrderStatus[] = [
+  "paid",
+  "paid_late",
+  "refund_pending",
+  "partially_refunded",
+];
+
+export interface RefundPlanInput {
+  orderStatus: OrderStatus;
+  orderAmount: number;
+  /** Total refund yang sudah dikonfirmasi. */
+  alreadyRefunded: number;
+  /** Nominal diminta; kosong = sisa penuh. */
+  requested?: number | null;
+}
+
+export type RefundPlan =
+  | { ok: true; amount: number; full: boolean; nextStatus: OrderStatus }
+  | { ok: false; error: string };
+
+export function planRefund(input: RefundPlanInput): RefundPlan {
+  const { orderStatus, orderAmount, alreadyRefunded } = input;
+  if (!REFUNDABLE.includes(orderStatus)) {
+    return { ok: false, error: `Order berstatus ${orderStatus} tidak dapat direfund.` };
+  }
+  const remaining = orderAmount - alreadyRefunded;
+  if (remaining <= 0) return { ok: false, error: "Order sudah direfund penuh." };
+
+  const amount = input.requested ?? remaining;
+  if (!Number.isInteger(amount) || amount < 1) {
+    return { ok: false, error: "Nominal refund harus bilangan bulat positif." };
+  }
+  if (amount > remaining) {
+    return { ok: false, error: `Nominal melebihi sisa yang dapat direfund (${remaining}).` };
+  }
+
+  const full = amount === remaining;
+  const nextStatus: OrderStatus = full ? "refunded" : "partially_refunded";
+  if (!canTransition(orderStatus, nextStatus)) {
+    return {
+      ok: false,
+      error:
+        orderStatus === "paid_late"
+          ? "Pembayaran terlambat hanya dapat direfund penuh."
+          : `Transisi ${orderStatus} → ${nextStatus} tidak diizinkan.`,
+    };
+  }
+  return { ok: true, amount, full, nextStatus };
+}

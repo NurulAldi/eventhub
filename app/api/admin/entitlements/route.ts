@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import { getPool } from "@/lib/db";
 import { MAX_ADMIN_GRANT_DAYS } from "@/lib/monetization/config";
 import {
   getPostingAccess,
@@ -27,12 +28,27 @@ function parseNote(value: unknown): string | null {
   return note || null;
 }
 
-/** GET /api/admin/entitlements?userId=... → status akses + riwayat audit */
+/** GET /api/admin/entitlements?userId=... → status akses + riwayat audit; tanpa userId → daftar akses aktif */
 export async function GET(request: NextRequest) {
   await connection();
   try {
     await requireAdmin();
-    const userId = request.nextUrl.searchParams.get("userId") ?? "";
+    const userId = request.nextUrl.searchParams.get("userId");
+    if (userId === null) {
+      const { rows } = await getPool().query(
+        `SELECT u.id, u.name, u.email, MAX(pe.expires_at) AS expires_at,
+                (ARRAY_AGG(pe.source ORDER BY pe.expires_at DESC))[1] AS source
+           FROM posting_entitlements pe JOIN users u ON u.id = pe.user_id
+          WHERE pe.revoked_at IS NULL AND pe.starts_at <= CURRENT_TIMESTAMP AND pe.expires_at > CURRENT_TIMESTAMP
+          GROUP BY u.id ORDER BY MAX(pe.expires_at) ASC LIMIT 200`
+      );
+      return NextResponse.json({
+        active: rows.map((r) => ({
+          userId: r.id, name: r.name, email: r.email, source: r.source,
+          expiresAt: new Date(r.expires_at).toISOString(),
+        })),
+      });
+    }
     if (!UUID_RE.test(userId)) {
       return NextResponse.json({ error: "userId tidak valid." }, { status: 400 });
     }

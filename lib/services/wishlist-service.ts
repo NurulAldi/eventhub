@@ -48,7 +48,7 @@ export async function getUserWishlistEventIds(userId: string): Promise<string[]>
      JOIN events e ON e.id = w.event_id
      WHERE w.user_id = $1
        AND e.archived_at IS NULL
-       AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
+       AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
      ORDER BY w.created_at DESC`,
     [userId]
   );
@@ -67,7 +67,7 @@ export async function getUserWishlistEvents(userId: string): Promise<Event[]> {
     JOIN events e ON w.event_id = e.id
     WHERE w.user_id = $1
       AND e.archived_at IS NULL
-      AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
+      AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
     ORDER BY w.created_at DESC;
   `;
   const rows = await query<DatabaseEventRow>(sql, [userId]);
@@ -85,7 +85,7 @@ export async function isEventInWishlist(userId: string, eventId: string): Promis
      JOIN events e ON e.id = w.event_id
      WHERE w.user_id = $1 AND w.event_id = $2
        AND e.archived_at IS NULL
-       AND (e.event_type = 'information' OR e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')`,
+       AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)`,
     [userId, eventId]
   );
   return !!row;
@@ -159,7 +159,7 @@ export async function addToUserWishlist(userId: string, eventId: string): Promis
      WHERE id = $2
        AND archived_at IS NULL
        AND status IN (${activeStatusList})
-       AND (event_type = 'information' OR event_ends_at > CURRENT_TIMESTAMP - INTERVAL '7 days')
+       AND (event_type = 'information' OR COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
      ON CONFLICT (user_id, event_id) DO NOTHING`,
     [userId, eventId]
   );

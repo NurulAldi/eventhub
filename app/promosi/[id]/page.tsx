@@ -1,0 +1,157 @@
+"use client";
+
+import { use, useEffect, useState } from "react";
+import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
+
+interface Offer {
+  event: { id: string; title: string; category: string };
+  eligibility: { eligible: boolean; message?: string };
+  current: { type: "pin" | "featured"; category: string | null; endsAt: string | null; status: string } | null;
+  options: {
+    sku: string;
+    type: "pin" | "featured";
+    name: string;
+    priceIdr: number;
+    durationDays: number;
+    slotsLeft: number;
+  }[];
+}
+
+const rupiah = (v: number) => `Rp${v.toLocaleString("id-ID")}`;
+const fmt = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" }) : "-";
+
+export default function PromosiPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const { user, isLoading } = useAuth();
+  const [offer, setOffer] = useState<Offer | null>(null);
+  const [error, setError] = useState("");
+  const [busySku, setBusySku] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    (async () => {
+      const last = sessionStorage.getItem("eventhub_last_order");
+      if (last) {
+        const res = await fetch(`/api/orders/${last}?sync=1`, { cache: "no-store" });
+        if (res.ok && (await res.json()).order.status !== "pending") {
+          sessionStorage.removeItem("eventhub_last_order");
+        }
+      }
+      const res = await fetch(`/api/events/${encodeURIComponent(id)}/promotion`, { cache: "no-store" });
+      const data = await res.json();
+      if (!active) return;
+      if (!res.ok) setError(data.error || "Gagal memuat opsi promosi.");
+      else setOffer(data);
+    })().catch(() => active && setError("Gagal memuat opsi promosi."));
+    return () => {
+      active = false;
+    };
+  }, [id, user]);
+
+  const buy = async (sku: string) => {
+    setBusySku(sku);
+    setError("");
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sku, eventId: id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Checkout gagal.");
+      if (!data.order.redirectUrl) throw new Error("Tautan pembayaran belum tersedia.");
+      sessionStorage.setItem("eventhub_last_order", data.order.id);
+      window.location.assign(data.order.redirectUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Checkout gagal.");
+      setBusySku(null);
+    }
+  };
+
+  if (isLoading) return <main className="mx-auto max-w-2xl px-4 py-16 text-sm">Memuat…</main>;
+  if (!user) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-16 text-sm">
+        Silakan <Link href="/login" className="underline">masuk</Link> terlebih dahulu.
+      </main>
+    );
+  }
+
+  const groups: { title: string; type: "pin" | "featured"; desc: string }[] = [
+    {
+      title: "Featured Global",
+      type: "featured",
+      desc: "Tampil paling atas di beranda dan hasil “Semua kategori”. Maksimal 3 event aktif.",
+    },
+    {
+      title: offer ? `Pin Kategori · ${offer.event.category}` : "Pin Kategori",
+      type: "pin",
+      desc: "Tampil paling atas pada daftar kategori event Anda. Maksimal 3 event aktif per kategori.",
+    },
+  ];
+
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-10 flex flex-col gap-6">
+      <h1 className="text-2xl font-bold text-[#29374A]">Promosikan Event</h1>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {offer && (
+        <>
+          <p className="text-sm font-semibold">{offer.event.title}</p>
+          <p className="text-xs text-[#6F7580]">
+            Promosi diberi label “Promosi” pada kartu event. Durasi dihitung sejak pembayaran berhasil, dan hanya
+            durasi yang muat sebelum event berakhir yang ditawarkan. Satu event hanya dapat memiliki satu promosi aktif.
+            Biaya ini untuk EventHub, terpisah dari harga tiket event.
+          </p>
+          {offer.current && (
+            <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
+              {offer.current.status === "active"
+                ? `Promosi ${offer.current.type === "featured" ? "Featured" : `Pin · ${offer.current.category}`} aktif sampai ${fmt(offer.current.endsAt)}.`
+                : "Ada pembayaran promosi yang sedang diproses untuk event ini."}
+            </section>
+          )}
+          {!offer.eligibility.eligible && !offer.current && (
+            <p className="text-sm text-amber-800">{offer.eligibility.message}</p>
+          )}
+          {offer.options.length === 0 && offer.eligibility.eligible && !offer.current && (
+            <p className="text-sm text-amber-800">Sisa waktu event tidak cukup untuk durasi promosi yang tersedia.</p>
+          )}
+          {groups.map((g) => {
+            const items = offer.options.filter((o) => o.type === g.type);
+            if (items.length === 0) return null;
+            return (
+              <section key={g.type} className="flex flex-col gap-3">
+                <div>
+                  <h2 className="font-bold text-[#29374A]">{g.title}</h2>
+                  <p className="text-xs text-[#6F7580]">{g.desc}</p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {items.map((o) => (
+                    <div key={o.sku} className="rounded-xl border border-[#E4DCCF] bg-white p-5 flex flex-col gap-2">
+                      <h3 className="font-semibold">{o.durationDays} hari</h3>
+                      <p className="text-2xl font-bold">{rupiah(o.priceIdr)}</p>
+                      <p className="text-xs text-[#6F7580]">
+                        {o.slotsLeft > 0 ? `Sisa slot: ${o.slotsLeft}` : "Slot penuh"}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={busySku !== null || o.slotsLeft === 0}
+                        onClick={() => buy(o.sku)}
+                        className="mt-auto rounded-lg bg-[#29374A] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                      >
+                        {busySku === o.sku ? "Memproses…" : o.slotsLeft === 0 ? "Penuh" : "Beli"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </>
+      )}
+      <Link href="/profil" className="text-sm underline">Kembali ke profil</Link>
+    </main>
+  );
+}

@@ -9,6 +9,7 @@ export default function AdminSidebar() {
   const menuItems = [
     { label: "Dashboard", href: "/dashboard", icon: "dashboard" },
     { label: "Pengguna", href: "/dashboard/pengguna", icon: "users" },
+    { label: "Pembayaran", href: "/dashboard/pembayaran", icon: "payments" },
   ];
 
   const menuIconPaths: Record<string, string> = {
@@ -16,6 +17,7 @@ export default function AdminSidebar() {
     events: "M7 3v3m10-3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Zm3 8h3m-3 3h6",
     categories: "M4 5h16M4 12h16M4 19h16M8 5a1 1 0 1 0-2 0 1 1 0 0 0 2 0Zm10 7a1 1 0 1 0-2 0 1 1 0 0 0 2 0Zm-5 7a1 1 0 1 0-2 0 1 1 0 0 0 2 0Z",
     users: "M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1m7-9a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm6-7a4 4 0 0 1 0 7m4 9v-1a4 4 0 0 0-3-3.87",
+    payments: "M3 7h18v10H3V7Zm0 3h18M7 14h3",
     settings: "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-3.5a7.4 7.4 0 0 0-.1-1l2-1.5-2-3.5-2.3.9a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.3 2.9a7.6 7.6 0 0 0-1.7 1L6.7 6 4.7 9.5l2 1.5a7.4 7.4 0 0 0 0 2l-2 1.5 2 3.5 2.3-.9a7.6 7.6 0 0 0 1.7 1L11 21h4l.3-2.9a7.6 7.6 0 0 0 1.7-1l2.3.9 2-3.5-2-1.5c.1-.3.1-.7.1-1Z",
   };
 

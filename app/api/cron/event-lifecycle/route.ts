@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { runEventLifecycleJob } from "@/lib/event-lifecycle-jobs";
 import { query } from "@/lib/db";
 import { reconcileRecentOrders } from "@/lib/monetization/orders";
+import { releaseStalePromotions } from "@/lib/monetization/promotions";
+import { deliverDuePaymentEmails } from "@/lib/monetization/payment-emails";
 import { isMidtransConfigured } from "@/lib/payments/midtrans";
 
 /** Rekonsiliasi pembayaran; kegagalannya tidak boleh menutupi hasil job lifecycle. */
@@ -50,8 +52,13 @@ export async function GET(request: Request) {
 
   try {
     const result = await runEventLifecycleJob();
+    await releaseStalePromotions().catch((e) => console.error("[CRON_PROMOTION_EXPIRE_ERROR]:", e));
+    const paymentEmails = await deliverDuePaymentEmails().catch((e) => {
+      console.error("[CRON_PAYMENT_EMAIL_ERROR]:", e);
+      return { error: "Pengiriman email pembayaran gagal." };
+    });
     const paymentReconcile = await runPaymentReconcile();
-    return NextResponse.json({ ...result, paymentReconcile }, {
+    return NextResponse.json({ ...result, paymentReconcile, paymentEmails }, {
       status: 200,
       headers: { "Cache-Control": "no-store" },
     });
