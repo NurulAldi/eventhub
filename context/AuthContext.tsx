@@ -12,6 +12,12 @@ export interface UserProfile {
   avatarUrl?: string | null;
   role: UserRole;
   avatarText: string;
+  /** Hanya untuk tampilan; penegakan akses dilakukan server. Hanya ada untuk role "user". */
+  postingAccess?: {
+    active: boolean;
+    expiresAt: string | null;
+    enforced: boolean;
+  };
 }
 
 interface AuthContextType {

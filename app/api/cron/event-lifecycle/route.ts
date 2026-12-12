@@ -1,6 +1,33 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { runEventLifecycleJob } from "@/lib/event-lifecycle-jobs";
+import { query } from "@/lib/db";
+import { reconcileRecentOrders } from "@/lib/monetization/orders";
+import { isMidtransConfigured } from "@/lib/payments/midtrans";
+
+/** Rekonsiliasi pembayaran; kegagalannya tidak boleh menutupi hasil job lifecycle. */
+async function runPaymentReconcile() {
+  if (!isMidtransConfigured()) return { skipped: true };
+  const [run] = await query<{ id: string }>(
+    "INSERT INTO cron_job_runs (job_name, status) VALUES ('payment_reconcile', 'running') RETURNING id"
+  );
+  try {
+    const result = await reconcileRecentOrders();
+    await query(
+      "UPDATE cron_job_runs SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP, result = $2 WHERE id = $1",
+      [run.id, result]
+    );
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await query(
+      "UPDATE cron_job_runs SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = $2 WHERE id = $1",
+      [run.id, message]
+    );
+    console.error("[CRON_PAYMENT_RECONCILE_ERROR]:", error);
+    return { error: "Rekonsiliasi pembayaran gagal. Periksa cron_job_runs." };
+  }
+}
 
 function isAuthorized(request: Request, secret: string): boolean {
   const authorization = request.headers.get("authorization") || "";
@@ -23,7 +50,8 @@ export async function GET(request: Request) {
 
   try {
     const result = await runEventLifecycleJob();
-    return NextResponse.json(result, {
+    const paymentReconcile = await runPaymentReconcile();
+    return NextResponse.json({ ...result, paymentReconcile }, {
       status: 200,
       headers: { "Cache-Control": "no-store" },
     });

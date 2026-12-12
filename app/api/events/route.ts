@@ -8,6 +8,8 @@ import { getAllEvents, createEvent, EventFilters } from "@/lib/services/event-se
 import { authErrorResponse, requireUser } from "@/lib/auth";
 import { createEventSchema, formatZodError } from "@/lib/validations";
 import { getEventSubmissionWindowError } from "@/lib/event-time";
+import { isPostingAccessEnforced } from "@/lib/monetization/config";
+import { hasActivePostingAccess } from "@/lib/monetization/entitlements";
 
 export async function GET(request: NextRequest) {
   try {
@@ -51,6 +53,19 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    // Akses posting diperiksa di server sebelum payload diproses; UI hanya menampilkan status.
+    if (isPostingAccessEnforced() && !(await hasActivePostingAccess(user.id))) {
+      return NextResponse.json(
+        {
+          error:
+            "Akses posting Anda belum aktif atau sudah kedaluwarsa. Aktifkan akses posting untuk mengajukan event.",
+          code: "POSTING_ACCESS_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json().catch(() => null);
 
     if (!body || typeof body !== "object") {

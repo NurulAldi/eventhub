@@ -9,10 +9,11 @@
     "lint": "eslint",
     "db:init": "tsx scripts/init-db.ts",
     "db:migrate": "tsx scripts/migrate-db.ts",
+    "monetization:grant-legacy": "tsx scripts/grant-legacy-access.ts",
     "db:clear-events": "tsx scripts/clear-events.ts",
     "auth:hash-password": "tsx scripts/hash-password.ts",
     "test:integration": "tsx scripts/test-integration.ts",
-    "test:unit": "tsx --test test/event-time.test.ts test/email-monetization.test.ts test/registration-url.test.ts"
+    "test:unit": "tsx --test test/event-time.test.ts test/email-monetization.test.ts test/registration-url.test.ts test/entitlement-window.test.ts test/payments.test.ts"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

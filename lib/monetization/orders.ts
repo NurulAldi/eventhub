@@ -1,0 +1,521 @@
+import type { PoolClient } from "pg";
+import { getPool, query, queryOne } from "@/lib/db";
+import { grantPostingAccess } from "@/lib/monetization/entitlements";
+import {
+  canTransition,
+  decideOutcome,
+  isOrderStatus,
+  type OrderStatus,
+} from "@/lib/monetization/order-state";
+import {
+  createSnapTransaction,
+  fetchTransactionStatus,
+  getPaidAt,
+  verifyNotificationSignature,
+  type MidtransStatus,
+} from "@/lib/payments/midtrans";
+
+export const ORDER_TTL_MINUTES = 60;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+export interface ProductSnapshot {
+  sku: string;
+  kind: string;
+  name: string;
+  priceIdr: number;
+  durationDays: number;
+}
+
+interface OrderRow {
+  id: string;
+  user_id: string;
+  product_id: number;
+  product_snapshot: ProductSnapshot;
+  amount_idr: number;
+  currency: string;
+  status: string;
+  event_id: string | null;
+  idempotency_key: string;
+  provider_token: string | null;
+  provider_redirect_url: string | null;
+  expires_at: Date | string;
+  paid_at: Date | string | null;
+  needs_review: boolean;
+  review_reason: string | null;
+  created_at: Date | string;
+}
+
+export interface OrderView {
+  id: string;
+  status: OrderStatus;
+  sku: string;
+  name: string;
+  amountIdr: number;
+  currency: string;
+  expiresAt: string;
+  paidAt: string | null;
+  createdAt: string;
+  /** Hanya ada selama order masih menunggu pembayaran. */
+  redirectUrl: string | null;
+  needsReview: boolean;
+}
+
+function toView(row: OrderRow): OrderView {
+  const pending = row.status === "pending" && new Date(row.expires_at).getTime() > Date.now();
+  return {
+    id: row.id,
+    status: row.status as OrderStatus,
+    sku: row.product_snapshot.sku,
+    name: row.product_snapshot.name,
+    amountIdr: row.amount_idr,
+    currency: row.currency,
+    expiresAt: new Date(row.expires_at).toISOString(),
+    paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+    createdAt: new Date(row.created_at).toISOString(),
+    redirectUrl: pending ? row.provider_redirect_url : null,
+    needsReview: row.needs_review,
+  };
+}
+
+/** Ubah status lewat state machine; tidak ada update status bebas. */
+async function transitionOrder(
+  client: PoolClient,
+  orderId: string,
+  from: OrderStatus,
+  to: OrderStatus,
+  reason: string,
+  paidAt?: Date | null
+): Promise<void> {
+  if (!canTransition(from, to)) {
+    throw new Error(`Transisi order tidak valid: ${from} → ${to}`);
+  }
+  const updated = await client.query(
+    `UPDATE orders
+        SET status = $3, paid_at = COALESCE($4::timestamptz, paid_at), updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND status = $2`,
+    [orderId, from, to, paidAt ?? null]
+  );
+  if (!updated.rowCount) throw new Error(`Order ${orderId} berubah saat transisi ${from} → ${to}.`);
+  await client.query(
+    `INSERT INTO order_status_history (order_id, from_status, to_status, reason)
+     VALUES ($1, $2, $3, $4)`,
+    [orderId, from, to, reason]
+  );
+}
+
+/** Kedaluwarsakan order pending yang melewati batas waktu (dipanggil lazy dan oleh cron). */
+export async function expireStaleOrders(userId?: string, client?: PoolClient): Promise<number> {
+  const sql = `
+    WITH expired AS (
+      UPDATE orders
+         SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+       WHERE status = 'pending' AND expires_at <= CURRENT_TIMESTAMP
+         AND ($1::uuid IS NULL OR user_id = $1::uuid)
+      RETURNING id
+    )
+    INSERT INTO order_status_history (order_id, from_status, to_status, reason)
+    SELECT id, 'pending', 'expired', 'Batas waktu pembayaran terlampaui' FROM expired
+    RETURNING order_id`;
+  const result = client
+    ? await client.query(sql, [userId ?? null])
+    : await getPool().query(sql, [userId ?? null]);
+  return result.rowCount ?? 0;
+}
+
+export class CheckoutError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface CheckoutInput {
+  user: { id: string; name: string; email: string };
+  sku: string;
+  idempotencyKey?: string | null;
+  finishUrl?: string;
+}
+
+export async function createCheckoutOrder(
+  input: CheckoutInput
+): Promise<{ order: OrderView; reused: boolean }> {
+  const client = await getPool().connect();
+  let orderId: string;
+  let snapshot: ProductSnapshot;
+  try {
+    await client.query("BEGIN");
+    // Serialisasi checkout per user agar tidak membuat order ganda.
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [input.user.id]);
+    await expireStaleOrders(input.user.id, client);
+
+    const product = (
+      await client.query(
+        `SELECT id, sku, kind, name, price_idr, duration_days
+           FROM products WHERE sku = $1 AND is_active = TRUE`,
+        [input.sku]
+      )
+    ).rows[0];
+    if (!product) throw new CheckoutError("Produk tidak ditemukan.", 404);
+    if (product.kind !== "posting_access") {
+      throw new CheckoutError("Produk ini belum tersedia untuk dibeli.", 400);
+    }
+
+    const key = input.idempotencyKey?.trim();
+    if (key) {
+      const existing = (
+        await client.query<OrderRow>(
+          "SELECT * FROM orders WHERE user_id = $1 AND idempotency_key = $2",
+          [input.user.id, key]
+        )
+      ).rows[0];
+      if (existing) {
+        await client.query("COMMIT");
+        return { order: toView(existing), reused: true };
+      }
+    }
+
+    const pending = (
+      await client.query<OrderRow>(
+        `SELECT * FROM orders
+          WHERE user_id = $1 AND product_id = $2 AND status = 'pending'
+            AND expires_at > CURRENT_TIMESTAMP AND provider_redirect_url IS NOT NULL
+          ORDER BY created_at DESC LIMIT 1`,
+        [input.user.id, product.id]
+      )
+    ).rows[0];
+    if (pending) {
+      await client.query("COMMIT");
+      return { order: toView(pending), reused: true };
+    }
+
+    snapshot = {
+      sku: product.sku,
+      kind: product.kind,
+      name: product.name,
+      priceIdr: product.price_idr,
+      durationDays: product.duration_days,
+    };
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO orders
+         (user_id, product_id, product_snapshot, amount_idr, currency, idempotency_key, expires_at)
+       VALUES ($1, $2, $3::jsonb, $4, 'IDR', $5,
+               CURRENT_TIMESTAMP + ($6 * INTERVAL '1 minute'))
+       RETURNING id`,
+      [
+        input.user.id,
+        product.id,
+        JSON.stringify(snapshot),
+        product.price_idr,
+        key || `auto:${crypto.randomUUID()}`,
+        ORDER_TTL_MINUTES,
+      ]
+    );
+    orderId = inserted.rows[0].id;
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, reason)
+       VALUES ($1, NULL, 'pending', 'Order dibuat')`,
+      [orderId]
+    );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  // Panggilan jaringan ke provider dilakukan di luar transaksi database.
+  try {
+    const snap = await createSnapTransaction({
+      orderId,
+      grossAmount: snapshot.priceIdr,
+      itemName: snapshot.name,
+      expiresInMinutes: ORDER_TTL_MINUTES,
+      customer: { name: input.user.name, email: input.user.email },
+      finishUrl: input.finishUrl,
+    });
+    await query(
+      `UPDATE orders SET provider_token = $2, provider_redirect_url = $3, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1`,
+      [orderId, snap.token, snap.redirectUrl]
+    );
+  } catch (error) {
+    const failClient = await getPool().connect();
+    try {
+      await failClient.query("BEGIN");
+      await transitionOrder(
+        failClient,
+        orderId,
+        "pending",
+        "cancelled",
+        "Gagal membuat transaksi di provider"
+      );
+      await failClient.query("COMMIT");
+    } catch {
+      await failClient.query("ROLLBACK").catch(() => undefined);
+    } finally {
+      failClient.release();
+    }
+    console.error("[CHECKOUT_PROVIDER_ERROR]:", error);
+    throw new CheckoutError("Gagal menghubungi penyedia pembayaran. Silakan coba lagi.", 502);
+  }
+
+  const row = await queryOne<OrderRow>("SELECT * FROM orders WHERE id = $1", [orderId]);
+  return { order: toView(row as OrderRow), reused: false };
+}
+
+/** Ambil order milik user (atau admin) dengan expiry lazy. */
+export async function getOrderRow(orderId: string): Promise<OrderRow | null> {
+  if (!isUuid(orderId)) return null;
+  await expireStaleOrders();
+  return queryOne<OrderRow>("SELECT * FROM orders WHERE id = $1", [orderId]);
+}
+
+export function orderToView(row: OrderRow): OrderView {
+  return toView(row);
+}
+
+export async function listUserOrders(userId: string, limit = 20): Promise<OrderView[]> {
+  await expireStaleOrders(userId);
+  const rows = await query<OrderRow>(
+    "SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
+    [userId, Math.min(Math.max(limit, 1), 100)]
+  );
+  return rows.map(toView);
+}
+
+export type ApplyResult =
+  | "no_order"
+  | "amount_mismatch"
+  | "no_change"
+  | "transitioned"
+  | "review";
+
+/**
+ * Terapkan status otoritatif provider ke order. Satu transaksi:
+ * kunci order, catat attempt, ubah status, berikan manfaat, audit.
+ * Aman dipanggil berulang (idempoten).
+ */
+export async function applyProviderStatus(status: MidtransStatus): Promise<ApplyResult> {
+  if (!isUuid(status.order_id)) return "no_order";
+
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const order = (
+      await client.query<OrderRow>("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [status.order_id])
+    ).rows[0];
+    if (!order || !isOrderStatus(order.status)) {
+      await client.query("ROLLBACK");
+      return "no_order";
+    }
+
+    const grossAmount = Number(status.gross_amount);
+    const currencyOk = !status.currency || status.currency === order.currency.trim();
+    if (!Number.isFinite(grossAmount) || grossAmount !== order.amount_idr || !currencyOk) {
+      await client.query(
+        `UPDATE orders SET needs_review = TRUE, updated_at = CURRENT_TIMESTAMP,
+                review_reason = $2 WHERE id = $1`,
+        [
+          order.id,
+          `Nominal/mata uang tidak cocok: provider ${status.gross_amount} ${status.currency ?? ""}, order ${order.amount_idr} ${order.currency}`,
+        ]
+      );
+      await client.query("COMMIT");
+      return "amount_mismatch";
+    }
+
+    await client.query(
+      `INSERT INTO payment_attempts
+         (order_id, provider, provider_transaction_id, provider_status, payment_type, payload)
+       VALUES ($1, 'midtrans', $2, $3, $4, $5::jsonb)
+       ON CONFLICT (provider, provider_transaction_id) DO UPDATE
+         SET provider_status = EXCLUDED.provider_status,
+             payload = EXCLUDED.payload,
+             updated_at = CURRENT_TIMESTAMP`,
+      [
+        order.id,
+        status.transaction_id,
+        status.transaction_status,
+        status.payment_type ?? null,
+        JSON.stringify(status),
+      ]
+    );
+
+    const current = order.status as OrderStatus;
+    const outcome = decideOutcome({
+      currentStatus: current,
+      providerStatus: status.transaction_status,
+      fraudStatus: status.fraud_status,
+      paidAt: getPaidAt(status),
+      expiresAt: new Date(order.expires_at),
+    });
+
+    if (outcome.needsReview) {
+      await client.query(
+        `UPDATE orders SET needs_review = TRUE, review_reason = $2, updated_at = CURRENT_TIMESTAMP
+          WHERE id = $1`,
+        [order.id, outcome.needsReview]
+      );
+    }
+
+    if (outcome.target) {
+      await transitionOrder(
+        client,
+        order.id,
+        current,
+        outcome.target,
+        `Provider: ${status.transaction_status}`,
+        outcome.target === "paid" || outcome.target === "paid_late" ? getPaidAt(status) : null
+      );
+      if (outcome.grantBenefit) {
+        await fulfillOrder(client, { ...order, status: outcome.target });
+      }
+    }
+
+    await client.query("COMMIT");
+    if (outcome.target) return "transitioned";
+    return outcome.needsReview ? "review" : "no_change";
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Berikan manfaat produk tepat satu kali per (order, benefit_type). */
+async function fulfillOrder(client: PoolClient, order: OrderRow): Promise<void> {
+  const snapshot = order.product_snapshot;
+  if (snapshot.kind !== "posting_access") {
+    await client.query(
+      `UPDATE orders SET needs_review = TRUE, review_reason = $2 WHERE id = $1`,
+      [order.id, `Fulfillment untuk produk ${snapshot.kind} belum diimplementasikan.`]
+    );
+    return;
+  }
+
+  const claimed = await client.query(
+    `INSERT INTO order_fulfillments (order_id, benefit_type) VALUES ($1, 'posting_access')
+     ON CONFLICT (order_id, benefit_type) DO NOTHING RETURNING order_id`,
+    [order.id]
+  );
+  if (!claimed.rowCount) return; // sudah diberikan
+
+  const grant = await grantPostingAccess(
+    {
+      userId: order.user_id,
+      days: snapshot.durationDays,
+      source: "purchase",
+      orderId: order.id,
+      note: `Pembelian ${snapshot.sku}`,
+    },
+    client
+  );
+  await client.query(
+    "UPDATE order_fulfillments SET reference_id = $3 WHERE order_id = $1 AND benefit_type = $2",
+    [order.id, "posting_access", grant.entitlementId]
+  );
+}
+
+export type NotificationResult =
+  | { kind: "invalid_signature" }
+  | { kind: "ignored" }
+  | { kind: "duplicate" }
+  | { kind: "processed"; result: ApplyResult };
+
+/**
+ * Proses notifikasi webhook Midtrans. Payload tidak dipercaya: setelah signature
+ * valid, status/nominal/waktu bayar diambil ulang dari Status API.
+ */
+export async function processMidtransNotification(
+  payload: Record<string, unknown>
+): Promise<NotificationResult> {
+  if (!verifyNotificationSignature(payload)) return { kind: "invalid_signature" };
+
+  const orderId = String(payload.order_id);
+  if (!isUuid(orderId)) return { kind: "ignored" }; // mis. tes dari dashboard Midtrans
+
+  const eventId = [
+    payload.transaction_id ?? orderId,
+    payload.transaction_status,
+    payload.status_code,
+    payload.fraud_status ?? "",
+  ].join(":");
+
+  const inserted = await queryOne<{ id: string }>(
+    `INSERT INTO webhook_inbox (provider, provider_event_id, order_id, payload)
+     VALUES ('midtrans', $1, $2, $3::jsonb)
+     ON CONFLICT (provider, provider_event_id) DO NOTHING
+     RETURNING id`,
+    [eventId, orderId, JSON.stringify(payload)]
+  );
+
+  let inboxId = inserted?.id;
+  if (!inboxId) {
+    const existing = await queryOne<{ id: string; processed_at: Date | null }>(
+      "SELECT id, processed_at FROM webhook_inbox WHERE provider = 'midtrans' AND provider_event_id = $1",
+      [eventId]
+    );
+    if (existing?.processed_at) return { kind: "duplicate" };
+    inboxId = existing?.id; // diterima tapi belum selesai diproses: coba lagi
+  }
+
+  const status = await fetchTransactionStatus(orderId);
+  if (!status) throw new Error("Status transaksi belum tersedia di Midtrans.");
+
+  const result = await applyProviderStatus(status);
+  if (inboxId) {
+    await query(
+      "UPDATE webhook_inbox SET processed_at = CURRENT_TIMESTAMP, result = $2 WHERE id = $1",
+      [inboxId, result]
+    );
+  }
+  return { kind: "processed", result };
+}
+
+/** Sinkronkan satu order dengan Status API (untuk polling UI dan rekonsiliasi). */
+export async function syncOrderWithProvider(orderId: string): Promise<ApplyResult | "not_found_at_provider"> {
+  const status = await fetchTransactionStatus(orderId);
+  if (!status) return "not_found_at_provider";
+  return applyProviderStatus(status);
+}
+
+export interface ReconcileResult {
+  expired: number;
+  checked: number;
+  changed: number;
+  failed: number;
+}
+
+/**
+ * Rekonsiliasi harian: kedaluwarsakan order basi lalu bandingkan order pending/expired
+ * 48 jam terakhir dengan Status API. Selisih ditangani state machine / ditandai review.
+ */
+export async function reconcileRecentOrders(limit = 100): Promise<ReconcileResult> {
+  const expired = await expireStaleOrders();
+  const rows = await query<{ id: string }>(
+    `SELECT id FROM orders
+      WHERE status IN ('pending', 'expired') AND provider_token IS NOT NULL
+        AND created_at > CURRENT_TIMESTAMP - INTERVAL '48 hours'
+      ORDER BY created_at DESC LIMIT $1`,
+    [limit]
+  );
+  const result: ReconcileResult = { expired, checked: 0, changed: 0, failed: 0 };
+  for (const { id } of rows) {
+    try {
+      const outcome = await syncOrderWithProvider(id);
+      result.checked += 1;
+      if (outcome === "transitioned") result.changed += 1;
+    } catch (error) {
+      result.failed += 1;
+      console.error("[RECONCILE_ORDER_ERROR]:", id, error);
+    }
+  }
+  return result;
+}

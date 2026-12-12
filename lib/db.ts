@@ -15,8 +15,8 @@ declare global {
 /**
  * Helper untuk membaca .env.local jika script dijalankan secara standalone (misal via tsx/node)
  */
-function ensureEnvLoaded(): void {
-  if (process.env.DATABASE_URL) return;
+export function ensureEnvLoaded(): void {
+  if (process.env.DATABASE_URL && process.env.DIRECT_URL) return;
 
   const envFiles = [".env.local", ".env"];
   for (const file of envFiles) {

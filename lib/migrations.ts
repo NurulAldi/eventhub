@@ -4,6 +4,8 @@ import { up as addDurableJobsAndRateLimits } from "@/lib/migrations/002_durable_
 import { up as addEmailAttemptAudit } from "@/lib/migrations/003_email_attempt_audit";
 import { up as addPendingEmailChange } from "@/lib/migrations/004_pending_email_change";
 import { up as addEventStorageAssets } from "@/lib/migrations/005_event_storage_assets";
+import { up as addProductsAndEntitlements } from "@/lib/migrations/006_products_and_entitlements";
+import { up as addOrdersAndPayments } from "@/lib/migrations/007_orders_and_payments";
 
 const MIGRATIONS = [
   { version: "001_event_schedule_and_archive", up: addEventScheduleAndArchive },
@@ -11,6 +13,8 @@ const MIGRATIONS = [
   { version: "003_email_attempt_audit", up: addEmailAttemptAudit },
   { version: "004_pending_email_change", up: addPendingEmailChange },
   { version: "005_event_storage_assets", up: addEventStorageAssets },
+  { version: "006_products_and_entitlements", up: addProductsAndEntitlements },
+  { version: "007_orders_and_payments", up: addOrdersAndPayments },
 ];
 
 const MIGRATION_LOCK_ID = 74_351_910_271;
