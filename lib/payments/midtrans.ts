@@ -49,18 +49,52 @@ export function computeNotificationSignature(
 
 export function verifyNotificationSignature(
   payload: { order_id?: unknown; status_code?: unknown; gross_amount?: unknown; signature_key?: unknown },
-  serverKey: string = getServerKey()
+  serverKey: string | undefined = process.env.MIDTRANS_SERVER_KEY
 ): boolean {
   const { order_id, status_code, gross_amount, signature_key } = payload;
+  const fieldTypes = {
+    order_id: typeof order_id,
+    status_code: typeof status_code,
+    gross_amount: typeof gross_amount,
+    signature_key: typeof signature_key,
+  };
+  if (!serverKey) {
+    console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
+      hasServerKey: false,
+      isSandboxServerKey: false,
+      fieldTypes,
+      received: signature_key,
+      expected: null,
+    });
+    throw new MidtransConfigError("MIDTRANS_SERVER_KEY belum dikonfigurasi.");
+  }
+
   if (
     typeof order_id !== "string" ||
     typeof status_code !== "string" ||
     typeof gross_amount !== "string" ||
     typeof signature_key !== "string"
   ) {
+    console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
+      hasServerKey: Boolean(serverKey),
+      isSandboxServerKey: serverKey.startsWith("SB-Mid-server-"),
+      fieldTypes,
+      received: signature_key,
+      expected: null,
+    });
     return false;
   }
-  const expected = Buffer.from(computeNotificationSignature(order_id, status_code, gross_amount, serverKey));
+
+  const expectedSignature = computeNotificationSignature(order_id, status_code, gross_amount, serverKey);
+  console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
+    hasServerKey: Boolean(serverKey),
+    isSandboxServerKey: serverKey.startsWith("SB-Mid-server-"),
+    fieldTypes,
+    received: signature_key,
+    expected: expectedSignature,
+  });
+
+  const expected = Buffer.from(expectedSignature);
   const received = Buffer.from(signature_key);
   return expected.length === received.length && timingSafeEqual(expected, received);
 }
