@@ -511,6 +511,24 @@ export default function EventSubmissionPage() {
     );
   }
 
+  if (editBlockedReason) {
+    return (
+      <main className="flex-1 max-w-5xl w-full mx-auto px-6 lg:px-16 py-10">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#29374A] mb-6">Perbaiki Pengajuan Event</h1>
+        <div className="bg-[#FFFCF6] border border-red-200 rounded-xl p-6 sm:p-8 flex flex-col items-start gap-4">
+          <p className="text-sm font-semibold text-red-700">{editBlockedReason}</p>
+          <button
+            type="button"
+            onClick={() => router.push("/profil")}
+            className="px-4 py-2 bg-[#315E9E] text-white text-sm font-bold rounded-lg hover:bg-[#244777] transition cursor-pointer"
+          >
+            Kembali ke Profil
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   if (editTargetId && !editingEventId) {
     return (
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 lg:px-16 py-10">

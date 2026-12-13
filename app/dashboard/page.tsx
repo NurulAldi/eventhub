@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiGetAdminEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
@@ -29,24 +29,30 @@ export default function AdminDashboardPage() {
       : null;
   const [revisionNote, setRevisionNote] = useState<{ event: Event; note: string } | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const loadAdminData = () => {
+    const seq = ++reqSeqRef.current;
     Promise.all([apiGetAdminEvents(), apiGetAdminStats()])
       .then(([data, stats]) => {
+        if (reqSeqRef.current !== seq) return;
         setEventList(data);
         setTotalUsers(stats.totalUsers);
         setError(null);
       })
       .catch((err) => {
+        if (reqSeqRef.current !== seq) return;
         console.error("Gagal memuat event admin:", err);
         setError("Gagal mengambil data event dari database.");
       })
       .finally(() => {
+        if (reqSeqRef.current !== seq) return;
         setIsLoading(false);
       });
   };
 
   const handleRefresh = async () => {
+    if (isLoading) return;
     setIsLoading(true);
     loadAdminData();
   };
@@ -198,13 +204,19 @@ export default function AdminDashboardPage() {
     approved: "Disetujui",
     published: "Disetujui",
   };
-  const reviewStatuses: { value: EventStatus; label: string }[] = [
+  const filterStatuses: { value: EventStatus; label: string }[] = [
     { value: "pending_review", label: "Diajukan" },
     { value: "needs_revision", label: "Revisi" },
     { value: "rejected", label: "Ditolak" },
     { value: "active", label: "Disetujui" },
     { value: "completed", label: "Selesai" },
     { value: "cancelled", label: "Dibatalkan" },
+  ];
+  const editableStatuses: { value: EventStatus; label: string }[] = [
+    { value: "pending_review", label: "Diajukan" },
+    { value: "needs_revision", label: "Revisi" },
+    { value: "rejected", label: "Ditolak" },
+    { value: "active", label: "Disetujui" },
   ];
 
   return (
@@ -223,7 +235,8 @@ export default function AdminDashboardPage() {
         <button
           type="button"
           onClick={handleRefresh}
-          className="self-start sm:self-auto px-4 py-2 border border-[#E4DCCF] bg-[#FFFCF6] text-[#29374A] hover:bg-[#F0E9DC] rounded-md text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-xs"
+          disabled={isLoading}
+          className="self-start sm:self-auto px-4 py-2 border border-[#E4DCCF] bg-[#FFFCF6] text-[#29374A] hover:bg-[#F0E9DC] rounded-md text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-wait"
         >
           <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -338,7 +351,7 @@ export default function AdminDashboardPage() {
               className="px-3 py-1.5 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-md text-[#29374A] outline-none cursor-pointer focus:border-[#315E9E]"
             >
               <option value="Semua">Semua Status</option>
-              {reviewStatuses.map((status) => (
+              {filterStatuses.map((status) => (
                 <option key={status.value} value={status.value}>{status.label}</option>
               ))}
             </select>
@@ -415,7 +428,7 @@ export default function AdminDashboardPage() {
                               onChange={(e) => handleStatusSelect(evt, e.target.value as EventStatus)}
                               className={`inline-flex max-w-44 items-center rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 ${statusColors[reviewStatus] || statusColors.pending_review}`}
                             >
-                              {reviewStatuses.map((status) => (
+                              {editableStatuses.map((status) => (
                                 <option key={status.value} value={status.value}>{status.label}</option>
                               ))}
                             </select>
@@ -534,7 +547,7 @@ export default function AdminDashboardPage() {
                 </div>
                 <div className="space-y-1">
                   <label className="font-bold text-[#29374A]">Kontak Penyelenggara</label>
-                  <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.organizerContact || "-"}</p>
+                  <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.contactPic || viewDetailEvent.organizerContact || "-"}</p>
                 </div>
                 <div className="space-y-1">
                   <label className="font-bold text-[#29374A]">Status</label>

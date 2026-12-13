@@ -51,13 +51,13 @@ export async function GET(request: Request) {
   }
 
   try {
+    const paymentReconcile = await runPaymentReconcile();
     const result = await runEventLifecycleJob();
     await releaseStalePromotions().catch((e) => console.error("[CRON_PROMOTION_EXPIRE_ERROR]:", e));
     const paymentEmails = await deliverDuePaymentEmails().catch((e) => {
       console.error("[CRON_PAYMENT_EMAIL_ERROR]:", e);
       return { error: "Pengiriman email pembayaran gagal." };
     });
-    const paymentReconcile = await runPaymentReconcile();
     return NextResponse.json({ ...result, paymentReconcile, paymentEmails }, {
       status: 200,
       headers: { "Cache-Control": "no-store" },

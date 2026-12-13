@@ -138,7 +138,9 @@ export const createEventSchema = z.object({
     .min(1, { message: "Poster event wajib diisi." }),
   price: z
     .number()
+    .int({ message: "Harga event harus berupa bilangan bulat." })
     .min(0, { message: "Harga event harus berupa angka positif atau 0 (gratis)." })
+    .max(2147483647, { message: "Harga event melebihi batas maksimal." })
     .default(0),
   organizer: z
     .string()
@@ -146,7 +148,9 @@ export const createEventSchema = z.object({
     .min(1, { message: "Penyelenggara event wajib diisi." }),
   quota: z
     .number()
+    .int({ message: "Kuota event harus berupa bilangan bulat." })
     .min(0, { message: "Kuota event harus berupa angka lebih besar atau sama dengan 0." })
+    .max(2147483647, { message: "Kuota event melebihi batas maksimal." })
     .default(100),
   organizerType: z.string().trim().optional(),
   institution: z.string().trim().optional(),
@@ -193,9 +197,17 @@ const updateEventFields = {
   longitude: createEventSchema.shape.longitude,
   eventMode: z.enum(["offline", "online", "hybrid"]),
   image: createEventSchema.shape.image,
-  price: z.number().min(0, { message: "Harga event harus berupa angka positif atau 0 (gratis)." }),
+  price: z
+    .number()
+    .int({ message: "Harga event harus berupa bilangan bulat." })
+    .min(0, { message: "Harga event harus berupa angka positif atau 0 (gratis)." })
+    .max(2147483647, { message: "Harga event melebihi batas maksimal." }),
   organizer: createEventSchema.shape.organizer,
-  quota: z.number().min(0, { message: "Kuota event harus berupa angka lebih besar atau sama dengan 0." }),
+  quota: z
+    .number()
+    .int({ message: "Kuota event harus berupa bilangan bulat." })
+    .min(0, { message: "Kuota event harus berupa angka lebih besar atau sama dengan 0." })
+    .max(2147483647, { message: "Kuota event melebihi batas maksimal." }),
   organizerType: createEventSchema.shape.organizerType,
   institution: createEventSchema.shape.institution,
   organizerContact: createEventSchema.shape.organizerContact,

@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import {
+  EventConflictError,
   EventDeletionConflictError,
   getEventById,
   getVisibleEventById,
@@ -153,6 +154,9 @@ export async function PATCH(
     console.error("[API_PATCH_EVENT_ERROR]:", error);
     const authError = authErrorResponse(error);
     if (authError) return NextResponse.json({ error: authError.error }, { status: authError.status });
+    if (error instanceof EventConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
 
     const errorMessage = error instanceof Error ? error.message : "Gagal memperbarui event.";
     const isValidationError =
@@ -209,6 +213,9 @@ export async function POST(
     console.error("[API_REGISTER_EVENT_ERROR]:", error);
     const authError = authErrorResponse(error);
     if (authError) return NextResponse.json({ error: authError.error }, { status: authError.status });
+    if (error instanceof EventConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
 
     if (error instanceof RegistrationError) {
       return NextResponse.json({ error: error.message }, { status: error.statusCode });
@@ -267,6 +274,9 @@ export async function DELETE(
     console.error("[API_DELETE_EVENT_ERROR]:", error);
     const authError = authErrorResponse(error);
     if (authError) return NextResponse.json({ error: authError.error }, { status: authError.status });
+    if (error instanceof EventConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return NextResponse.json(
       {
         error: "Gagal menghapus event dari database.",

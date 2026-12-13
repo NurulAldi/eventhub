@@ -121,7 +121,7 @@ export async function transitionOrder(
      VALUES ($1, $2, $3, $4)`,
     [orderId, from, to, reason]
   );
-  if (to === "failed" || to === "cancelled" || to === "expired") {
+  if (to === "failed" || to === "cancelled" || to === "expired" || to === "refund_pending") {
     await cancelReservationForOrder(client, orderId);
   }
 }
@@ -196,10 +196,11 @@ export async function createCheckoutOrder(
   let orderCreatedAt: Date;
   let snapshot: ProductSnapshot;
   try {
+    // Kedaluwarsakan order pending sebelum mengunci row user untuk menghindari deadlock AB-BA.
+    await expireStaleOrders(input.user.id);
     await client.query("BEGIN");
     // Serialisasi checkout per user agar tidak membuat order ganda.
     await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [input.user.id]);
-    await expireStaleOrders(input.user.id, client);
 
     const product = (
       await client.query(
@@ -480,11 +481,38 @@ export async function applyProviderStatus(status: MidtransStatus): Promise<Apply
       expiresAt: new Date(order.expires_at),
     });
 
-    if (outcome.needsReview) {
+    let needsReview = outcome.needsReview;
+    if (needsReview && status.transaction_status === "partial_refund") {
+      const confirmedRow = (
+        await client.query<{ total: string; cnt: string }>(
+          "SELECT COALESCE(SUM(amount_idr), 0)::text AS total, COUNT(*)::text AS cnt FROM refunds WHERE order_id = $1 AND status = 'confirmed'",
+          [order.id]
+        )
+      ).rows[0];
+      const confirmedTotal = Number(confirmedRow?.total ?? 0);
+      const confirmedCount = Number(confirmedRow?.cnt ?? 0);
+      const providerRefundTotal =
+        status.refund_amount != null
+          ? Number(status.refund_amount)
+          : Array.isArray(status.refunds) && status.refunds.length > 0
+            ? status.refunds.reduce((sum, item) => sum + Number(item.refund_amount ?? 0), 0)
+            : null;
+      const matchesConfirmedRefund =
+        confirmedCount > 0 &&
+        confirmedTotal > 0 &&
+        (providerRefundTotal != null && Number.isFinite(providerRefundTotal)
+          ? providerRefundTotal === confirmedTotal
+          : confirmedTotal < order.amount_idr);
+      if (matchesConfirmedRefund) {
+        needsReview = undefined;
+      }
+    }
+
+    if (needsReview) {
       await client.query(
         `UPDATE orders SET needs_review = TRUE, review_reason = $2, updated_at = CURRENT_TIMESTAMP
           WHERE id = $1`,
-        [order.id, outcome.needsReview]
+        [order.id, needsReview]
       );
     }
 
@@ -589,6 +617,7 @@ async function fulfillPromotion(client: PoolClient, order: OrderRow, paidAt: Dat
       "DELETE FROM order_fulfillments WHERE order_id = $1 AND benefit_type = 'promotion'",
       [order.id]
     );
+    await cancelReservationForOrder(client, order.id);
     await transitionOrder(client, order.id, "paid", "refund_pending", `Promosi tidak dapat diaktifkan: ${result.reason}`);
     await client.query(
       `UPDATE orders SET needs_review = TRUE, review_reason = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,

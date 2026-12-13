@@ -41,8 +41,12 @@ export function isEventInWishlist(userId: string, eventId: string): boolean {
  */
 export async function syncWishlistWithServer(userId: string): Promise<string[]> {
   if (!userId) return [];
+  const seqAtStart = wishlistMutationSeq;
   try {
     const data = await apiGetWishlist();
+    if (wishlistMutationSeq !== seqAtStart || pendingWishlistWrites > 0) {
+      return readWishlistIds(userId);
+    }
     writeWishlistIds(userId, data.ids);
     return data.ids;
   } catch (error) {
@@ -62,6 +66,7 @@ export function pruneWishlistIds(userId: string, removedIds: string[]): boolean 
   const ids = readWishlistIds(userId);
   const nextIds = ids.filter((id) => !removedIds.includes(id));
   if (nextIds.length === ids.length) return false;
+  wishlistMutationSeq += 1;
   writeWishlistIds(userId, nextIds);
   return true;
 }
@@ -71,6 +76,7 @@ export function pruneWishlistIds(userId: string, removedIds: string[]): boolean 
  */
 let wishlistWriteQueue = Promise.resolve();
 let pendingWishlistWrites = 0;
+let wishlistMutationSeq = 0;
 
 export function toggleWishlist(userId: string, eventId: string): boolean {
   if (!userId || !eventId) return false;
@@ -80,6 +86,7 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
   const nextIds = isSaved ? ids.filter((id) => id !== eventId) : [...ids, eventId];
 
   // Optimistic update
+  wishlistMutationSeq += 1;
   writeWishlistIds(userId, nextIds);
 
   // Serialkan toggle agar response lama tidak menimpa perubahan wishlist berikutnya.

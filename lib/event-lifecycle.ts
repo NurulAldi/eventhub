@@ -13,19 +13,31 @@ export interface EventLifecycleStatus {
   eventDays: number | null;
 }
 
+const TIME_ZONE_OFFSETS_MS: Record<string, number> = {
+  "Asia/Jakarta": 7 * 60 * 60 * 1000,
+  "Asia/Makassar": 8 * 60 * 60 * 1000,
+  "Asia/Jayapura": 9 * 60 * 60 * 1000,
+};
+
 /**
  * Menghitung selisih hari antara tanggal target (YYYY-MM-DD) dan hari ini.
- * target - today dalam hitungan hari kalender.
+ * target - today dalam hitungan hari kalender pada zona waktu event (default WIB).
  */
-export function getCalendarDaysDiff(dateString?: string | null, now = new Date()): number | null {
+export function getCalendarDaysDiff(
+  dateString?: string | null,
+  now = new Date(),
+  timeZone?: string | null
+): number | null {
   if (!dateString || !/^\d{4}-\d{2}-\d{2}$/.test(dateString)) return null;
   const [year, month, day] = dateString.split("-").map(Number);
   if (![year, month, day].every(Number.isFinite)) return null;
 
   const targetDay = Date.UTC(year, month - 1, day);
-  // Gunakan kalender WIB (Asia/Jakarta, UTC+7) agar konsisten di server UTC maupun browser lokal.
-  const wibNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  const today = Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate());
+  const offsetMs =
+    (timeZone ? TIME_ZONE_OFFSETS_MS[timeZone] : undefined) ??
+    TIME_ZONE_OFFSETS_MS["Asia/Jakarta"];
+  const localNow = new Date(now.getTime() + offsetMs);
+  const today = Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate());
   return Math.round((targetDay - today) / 86400000);
 }
 
@@ -46,12 +58,13 @@ export function getEventLifecycleStatus(
     date: string;
     durationDays?: number | null;
     registrationDeadline?: string | null;
+    timeZone?: string | null;
   },
   now = new Date()
 ): EventLifecycleStatus {
   const isHardClosed = ["completed", "cancelled", "rejected"].includes(event.status || "");
-  const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, now);
-  const eventDays = getCalendarDaysDiff(event.date, now);
+  const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, now, event.timeZone);
+  const eventDays = getCalendarDaysDiff(event.date, now, event.timeZone);
   const durationDays = Math.max(1, Math.floor(Number(event.durationDays ?? 1)));
 
   if (isHardClosed) {

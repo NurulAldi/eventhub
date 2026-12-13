@@ -153,6 +153,8 @@ export interface MidtransStatus {
   payment_type?: string;
   transaction_time?: string;
   settlement_time?: string;
+  refund_amount?: string;
+  refunds?: Array<{ refund_amount?: string }>;
 }
 
 /** Status API: sumber otoritatif untuk status, nominal, dan waktu bayar. */
@@ -236,8 +238,16 @@ export async function requestMidtransRefund(input: {
       ambiguous: true,
     };
   }
-  const data = await response.json().catch(() => ({}));
-  const code = String(data.status_code ?? response.status);
+  const data = await response.json().catch(() => null);
+  if (!data || data.status_code == null) {
+    return {
+      ok: false,
+      refundId: null,
+      message: `Respons Midtrans tidak valid atau kosong (HTTP ${response.status}); status refund tidak diketahui.`,
+      ambiguous: response.ok || response.status >= 500,
+    };
+  }
+  const code = String(data.status_code);
   if (code === "200") {
     return {
       ok: true,

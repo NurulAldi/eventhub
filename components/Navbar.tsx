@@ -41,6 +41,11 @@ export default function Navbar() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setMobileMenuOpen(false), 0);
+    return () => window.clearTimeout(timer);
+  }, [pathname]);
+
   const isDashboard = pathname.startsWith("/dashboard");
 
   const navLinks = [

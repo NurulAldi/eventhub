@@ -211,17 +211,33 @@ export function mapRowToEvent(row: DatabaseEventRow): Event {
 /**
  * Validasi data event sebelum disimpan
  */
+export class EventConflictError extends Error {
+  status = 409;
+}
+
 export function validateEventInput(
   data: Partial<CreateEventDTO>,
   isUpdate = false,
   options?: { requireCoordinates?: boolean }
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = [];
-  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const datePattern = /^(\d{4})-(\d{2})-(\d{2})$/;
   const parseDate = (value: string | undefined) => {
-    if (!value || !datePattern.test(value)) return null;
-    const parsed = new Date(`${value}T00:00:00Z`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
+    if (!value) return null;
+    const match = datePattern.exec(value.trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return parsed;
   };
   const parseTimeRange = (value: string | undefined) => {
     if (!value) return null;
@@ -300,12 +316,19 @@ export function validateEventInput(
     }
   }
 
-  if (data.price !== undefined && (typeof data.price !== "number" || data.price < 0)) {
-    errors.push("Harga event harus berupa angka positif atau 0 (gratis).");
+  const MAX_PG_INT4 = 2_147_483_647;
+  if (
+    data.price !== undefined &&
+    (typeof data.price !== "number" || !Number.isInteger(data.price) || data.price < 0 || data.price > MAX_PG_INT4)
+  ) {
+    errors.push("Harga event harus berupa bilangan bulat positif atau 0 (gratis).");
   }
 
-  if (data.quota !== undefined && (typeof data.quota !== "number" || data.quota < 0)) {
-    errors.push("Kuota event harus berupa angka lebih besar atau sama dengan 0.");
+  if (
+    data.quota !== undefined &&
+    (typeof data.quota !== "number" || !Number.isInteger(data.quota) || data.quota < 0 || data.quota > MAX_PG_INT4)
+  ) {
+    errors.push("Kuota event harus berupa bilangan bulat lebih besar atau sama dengan 0.");
   }
 
   if (data.durationDays !== undefined && (!Number.isInteger(data.durationDays) || data.durationDays < 1)) {
@@ -321,7 +344,7 @@ export function validateEventInput(
   if (data.date !== undefined && !eventDate) {
     errors.push("Tanggal event harus menggunakan format yang valid.");
   }
-  if (data.registrationDeadline !== undefined && !deadline) {
+  if (Boolean(data.registrationDeadline?.trim()) && !deadline) {
     errors.push("Deadline pendaftaran harus menggunakan format yang valid.");
   }
   if (eventDate && deadline && deadline >= eventDate) {
@@ -341,11 +364,11 @@ export function validateEventInput(
     }
   }
 
-  if (!isInformation && data.time !== undefined) {
+  if (!isInformation && Boolean(data.time?.trim())) {
     const timeRange = parseTimeRange(data.time);
     if (!timeRange) {
       errors.push("Waktu event harus menggunakan format HH:mm - HH:mm.");
-    } else if (timeRange.end <= timeRange.start) {
+    } else if ((data.durationDays ?? 1) <= 1 && timeRange.end <= timeRange.start) {
       errors.push("Waktu selesai harus setelah waktu mulai.");
     }
   }
@@ -391,6 +414,7 @@ export async function syncEventStatuses(): Promise<void> {
  */
 export async function getUserSubmissions(userId: string): Promise<Event[]> {
   if (!userId) return [];
+  await syncEventStatuses();
   const rows = await query<DatabaseEventRow>(
     `SELECT * FROM events
      WHERE created_by = $1
@@ -972,8 +996,13 @@ export async function updateEvent(
     transactionOpen = true;
 
     const lockedRow = (
-      await client.query<{ registered_count: number; event_type: string; status: string }>(
-        "SELECT registered_count, event_type, status FROM events WHERE id = $1 FOR UPDATE",
+      await client.query<{
+        registered_count: number;
+        event_type: string;
+        status: string;
+        archived_at: Date | string | null;
+      }>(
+        "SELECT registered_count, event_type, status, archived_at FROM events WHERE id = $1 FOR UPDATE",
         [id]
       )
     ).rows[0];
@@ -981,6 +1010,14 @@ export async function updateEvent(
       await client.query("COMMIT");
       transactionOpen = false;
       return null;
+    }
+    if (!options.allowRejected) {
+      if (lockedRow.archived_at) {
+        throw new EventConflictError("Event yang telah diarsipkan tidak dapat diedit.");
+      }
+      if (["rejected", "completed", "cancelled"].includes(lockedRow.status)) {
+        throw new EventConflictError(`Event dengan status '${lockedRow.status}' tidak dapat diedit.`);
+      }
     }
     const currentRegistered = Number(lockedRow.registered_count || 0);
     if (isConvertingToInformation && currentRegistered > 0) {

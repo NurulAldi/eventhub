@@ -13,7 +13,7 @@
     "db:clear-events": "tsx scripts/clear-events.ts",
     "auth:hash-password": "tsx scripts/hash-password.ts",
     "test:integration": "tsx scripts/test-integration.ts",
-    "test:unit": "tsx --test test/event-time.test.ts test/email-monetization.test.ts test/registration-url.test.ts test/entitlement-window.test.ts test/payments.test.ts test/listing.test.ts test/promotion-rules.test.ts test/refund-rules.test.ts"
+    "test:unit": "tsx --test test/event-time.test.ts test/email-monetization.test.ts test/registration-url.test.ts test/entitlement-window.test.ts test/payments.test.ts test/listing.test.ts test/promotion-rules.test.ts test/refund-rules.test.ts test/bugfixes.test.ts"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

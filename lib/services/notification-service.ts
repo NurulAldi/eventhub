@@ -210,6 +210,7 @@ export async function syncUserNotifications(
     for (const event of allEvents) {
       if (event.status === "pending_review") {
         const notifId = `admin-submission-${event.id}`;
+        const eventUpdatedAt = event.updatedAt || null;
         // Jika admin sudah membaca lalu user memperbaiki pengajuan, notifikasi yang
         // sama diaktifkan kembali (bukan ditambah baris baru).
         await query(
@@ -220,16 +221,25 @@ export async function syncUserNotifications(
                href = EXCLUDED.href,
                read = CASE
                  WHEN user_notifications.read = TRUE
-                   AND (user_notifications.message IS DISTINCT FROM EXCLUDED.message
-                        OR user_notifications.href IS DISTINCT FROM EXCLUDED.href)
+                   AND (
+                     user_notifications.message IS DISTINCT FROM EXCLUDED.message
+                     OR user_notifications.href IS DISTINCT FROM EXCLUDED.href
+                     OR ($5::timestamptz IS NOT NULL AND user_notifications.created_at < $5::timestamptz)
+                   )
                  THEN FALSE
                  ELSE user_notifications.read
+               END,
+               created_at = CASE
+                 WHEN $5::timestamptz IS NOT NULL AND user_notifications.created_at < $5::timestamptz
+                 THEN GREATEST(CURRENT_TIMESTAMP, $5::timestamptz)
+                 ELSE user_notifications.created_at
                END`,
           [
             notifId,
             userId,
             `Pengajuan event ${event.title} telah dikirim atau diperbarui dan menunggu review.`,
             `/event/${event.id}`,
+            eventUpdatedAt,
           ]
         );
       }
@@ -264,11 +274,11 @@ export async function syncUserNotifications(
 
       // 2. Notifikasi reminder event tersimpan / didaftarkan (kategori reminder event)
       if (prefs.reminderEvent && (isInterested || triggerDays !== null) && event.status !== "cancelled" && event.status !== "rejected") {
-        const deadlineDays = getCalendarDaysDiff(event.registrationDeadline);
-        const eventDays = getCalendarDaysDiff(event.date);
+        const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, new Date(), event.timeZone);
+        const eventDays = getCalendarDaysDiff(event.date, new Date(), event.timeZone);
 
         // A. H-1 deadline pendaftaran event
-        if (deadlineDays === 1) {
+        if (isInterested && deadlineDays === 1) {
           const notifId = `reminder-deadline-h-1-${event.id}-${event.registrationDeadline}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
@@ -284,7 +294,7 @@ export async function syncUserNotifications(
         }
 
         // B. H-1 tanggal pelaksanaan event
-        if (eventDays === 1) {
+        if ((isInterested || triggerDays === 1) && eventDays === 1) {
           const notifId = `reminder-event-h-1-${event.id}-${event.date}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)

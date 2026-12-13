@@ -82,6 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const profile = { ...data, avatarText: data.name.slice(0, 2).toUpperCase() } as UserProfile;
     authSeqRef.current += 1;
     setUser(profile);
+    setIsLoading(false);
     return profile;
   };
 
@@ -134,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!response.ok) throw new Error("Logout gagal.");
     authSeqRef.current += 1;
     setUser(null);
+    setIsLoading(false);
   };
 
   /**

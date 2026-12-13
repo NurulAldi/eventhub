@@ -194,11 +194,12 @@ export async function registerUserForEvent(
     await client.query("COMMIT;");
 
     const updatedEvent = mapRowToEvent(updateEventRes.rows[0]);
-    const formattedDate = new Date(updatedEvent.date).toLocaleDateString("id-ID", {
+    const formattedDate = new Date(`${updatedEvent.date}T00:00:00Z`).toLocaleDateString("id-ID", {
       weekday: "long",
       day: "numeric",
       month: "long",
       year: "numeric",
+      timeZone: "UTC",
     });
 
     const ticket: RegisteredEvent = {
@@ -229,6 +230,7 @@ export async function registerUserForEvent(
  */
 export async function getUserRegistrations(userId: string): Promise<RegisteredEvent[]> {
   if (!userId) return [];
+  await syncEventStatuses();
 
   const sql = `
     SELECT 

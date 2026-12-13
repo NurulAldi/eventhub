@@ -24,6 +24,7 @@ export default function NotificationsPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadedRole, setLoadedRole] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isAuthLoading) return;
@@ -38,7 +39,10 @@ export default function NotificationsPage() {
     let mounted = true;
     const refresh = () => setNotifications(readNotifications(authenticatedUserId).filter((item) => item.role === authenticatedRole));
     async function load() {
-      if (mounted) setCurrentTime(Date.now());
+      if (mounted) {
+        setCurrentTime(Date.now());
+        setSyncError(null);
+      }
       // Sinkronkan notifikasi dari PostgreSQL Server
       await syncNotificationsWithServer(authenticatedUserId, authenticatedRole);
       const events = await apiGetEvents({ status: "Semua" });
@@ -52,6 +56,8 @@ export default function NotificationsPage() {
     void load().catch((error) => {
       console.error("Gagal memuat notifikasi:", error);
       if (mounted) {
+        refresh();
+        setSyncError("Gagal menyinkronkan notifikasi terbaru dari server. Menampilkan notifikasi tersimpan.");
         setIsLoading(false);
         setLoadedRole(authenticatedRole);
       }
@@ -111,6 +117,11 @@ export default function NotificationsPage() {
         </button>
       </div>
       <div className="flex flex-col gap-3">
+        {syncError && (
+          <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-xs sm:text-sm text-amber-800">
+            {syncError}
+          </div>
+        )}
         {notifications.length === 0 && <div className="p-8 text-center bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl text-sm text-[#6F7580]">Belum ada notifikasi.</div>}
         {notifications.map((notification) => (
           <div key={notification.id} className={`p-4 rounded-xl border shadow-sm ${notification.read ? "bg-[#FFFCF6] border-[#E4DCCF]" : "card-coral"}`}>

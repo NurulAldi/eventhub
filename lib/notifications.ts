@@ -110,21 +110,40 @@ export function getReminderPreferences(userId: string): Record<string, ReminderT
   }
 }
 
+let reminderWriteQueue = Promise.resolve();
+
 export function setReminderPreference(userId: string, eventId: string, trigger: ReminderTrigger | null) {
   if (!userId || !eventId) return;
-  const preferences = getReminderPreferences(userId);
+  const previousPreferences = getReminderPreferences(userId);
+  const previousTrigger = previousPreferences[eventId];
+  const preferences = { ...previousPreferences };
   if (trigger) preferences[eventId] = trigger;
   else delete preferences[eventId];
 
   localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(preferences));
   window.dispatchEvent(new Event(notificationChangeEvent));
 
-  // Persist ke server
-  void apiUpdateNotificationPreferences({
-    eventReminders: preferences,
-  }).catch((err) => {
-    console.error("Gagal menyimpan preferensi pengingat ke database:", err);
-  });
+  // Serialkan write ke server agar klik berurutan tidak saling menimpa, dan rollback jika gagal.
+  reminderWriteQueue = reminderWriteQueue
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        const latestPreferences = getReminderPreferences(userId);
+        await apiUpdateNotificationPreferences({
+          eventReminders: latestPreferences,
+        });
+      } catch (err) {
+        console.error("Gagal menyimpan preferensi pengingat ke database:", err);
+        const currentPreferences = getReminderPreferences(userId);
+        if (previousTrigger) {
+          currentPreferences[eventId] = previousTrigger;
+        } else {
+          delete currentPreferences[eventId];
+        }
+        localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(currentPreferences));
+        window.dispatchEvent(new Event(notificationChangeEvent));
+      }
+    });
 }
 
 /**
@@ -295,8 +314,8 @@ export function generateNotifications(
     }
     if (event.status === "rejected" || !reminderEnabled) return;
 
-    const deadlineDays = getCalendarDaysDiff(event.registrationDeadline);
-    const eventDays = getCalendarDaysDiff(event.date);
+    const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, new Date(), event.timeZone);
+    const eventDays = getCalendarDaysDiff(event.date, new Date(), event.timeZone);
 
     // H-1 deadline pendaftaran
     if (isInterested && deadlineDays === 1) {
@@ -310,7 +329,7 @@ export function generateNotifications(
     }
 
     // H-1 pelaksanaan event
-    if (eventDays === 1) {
+    if ((isInterested || triggerDays === 1) && eventDays === 1) {
       addNotification(userId, {
         id: `reminder-event-h-1-${event.id}-${event.date}`,
         role,

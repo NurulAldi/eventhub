@@ -77,8 +77,19 @@ export default function ProfilePage() {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
   const [wishlistError, setWishlistError] = useState<string | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState<Record<string, boolean>>({});
+  const [prefError, setPrefError] = useState<string | null>(null);
   const savedEventsCacheRef = useRef<Map<string, Event>>(new Map());
   const editCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (editCloseTimerRef.current !== null) {
+        window.clearTimeout(editCloseTimerRef.current);
+        editCloseTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAuthLoading && !authUser) router.replace("/login");
@@ -184,12 +195,9 @@ export default function ProfilePage() {
       isMounted = false;
       unsubscribeWishlist();
       unsubscribeWishlistError();
-      if (editCloseTimerRef.current !== null) {
-        window.clearTimeout(editCloseTimerRef.current);
-        editCloseTimerRef.current = null;
-      }
     };
-  }, [authUser, isAuthLoading]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id, isAuthLoading]);
 
   useEffect(() => {
     const authenticatedUser = authUser;
@@ -256,23 +264,26 @@ export default function ProfilePage() {
         );
         if (!isMounted) return;
 
-        const validTicketEntries = ticketResults
+        const resolvedTicketEntries = ticketResults
           .map((result, index) => ({
-            event: result.status === "fulfilled" ? result.value : null,
+            status: result.status,
+            event: result.status === "fulfilled" ? result.value : undefined,
             ticket: tickets[index],
           }))
-          .filter((entry): entry is { event: Event; ticket: RegisteredEvent } => entry.event !== null);
+          // Hanya buang tiket jika event benar-benar tidak ditemukan (404 -> fulfilled with null).
+          .filter((entry) => !(entry.status === "fulfilled" && entry.event === null));
 
         // Hapus tiket jika event diselenggarakan oleh pengguna itu sendiri
-        const ownEventTicketIds = validTicketEntries
+        const ownEventTicketIds = resolvedTicketEntries
           .filter(
             ({ event }) =>
-              event.createdBy === userId ||
-              (!event.createdBy && event.organizer.trim().toLowerCase() === userName.trim().toLowerCase())
+              event != null &&
+              (event.createdBy === userId ||
+                (!event.createdBy && event.organizer.trim().toLowerCase() === userName.trim().toLowerCase()))
           )
           .map(({ ticket }) => ticket.eventId);
 
-        const allowedTicketEntries = validTicketEntries.filter(
+        const allowedTicketEntries = resolvedTicketEntries.filter(
           (entry) => !ownEventTicketIds.includes(entry.ticket.eventId)
         );
         saveRegisteredTickets(
@@ -285,7 +296,7 @@ export default function ProfilePage() {
           setRegisteredEvents(allowedTicketEntries.map((entry) => entry.ticket));
           setRegisteredEventStatuses(
             Object.fromEntries(
-              allowedTicketEntries.map(({ ticket, event }) => [ticket.eventId, event.status])
+              allowedTicketEntries.map(({ ticket, event }) => [ticket.eventId, event?.status])
             )
           );
         }
@@ -309,7 +320,10 @@ export default function ProfilePage() {
   }, [authUser?.id, isAuthLoading]);
 
   const handleTogglePref = async (key: "reminderEvent" | "updateEvent" | "generalInfo") => {
+    if (savingPrefs[key]) return;
     const nextVal = !notificationPrefs[key];
+    setPrefError(null);
+    setSavingPrefs((prev) => ({ ...prev, [key]: true }));
     setNotificationPrefs((prev) => {
       const updated = { ...prev, [key]: nextVal };
       if (authUser?.id && typeof window !== "undefined") {
@@ -324,6 +338,7 @@ export default function ProfilePage() {
       await apiUpdateNotificationPreferences({ [key]: nextVal });
     } catch (err) {
       console.error("Gagal memperbarui preferensi notifikasi:", err);
+      setPrefError("Gagal menyimpan preferensi notifikasi. Silakan coba lagi.");
       setNotificationPrefs((prev) => {
         const reverted = { ...prev, [key]: !nextVal };
         if (authUser?.id && typeof window !== "undefined") {
@@ -334,6 +349,8 @@ export default function ProfilePage() {
         }
         return reverted;
       });
+    } finally {
+      setSavingPrefs((prev) => ({ ...prev, [key]: false }));
     }
   };
 
@@ -678,9 +695,9 @@ export default function ProfilePage() {
                   const listingUntil = effectiveListingExpiresAt(listingState);
                   const archiveAt = effectiveArchiveExpiresAt(listingState);
                   const extensionCheck = nowMs !== null ? getExtensionEligibility(listingState, new Date(nowMs)) : null;
-                  const needsExtension =
-                    Boolean(extensionCheck?.eligible) ||
-                    (!isInfo && status === "completed" && !item.archivedAt);
+                  const needsExtension = extensionCheck
+                    ? extensionCheck.eligible
+                    : (!isInfo && status === "completed" && !item.archivedAt);
                   const isListingExpired =
                     nowMs !== null && !!listingUntil && listingUntil.getTime() <= nowMs && !item.archivedAt;
 
@@ -963,6 +980,11 @@ export default function ProfilePage() {
             </div>
 
             <div className="flex flex-col gap-3 pt-1">
+              {prefError && (
+                <p className="text-[11px] font-medium text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
+                  {prefError}
+                </p>
+              )}
               {/* Reminder Event */}
               <div className="flex items-start justify-between gap-3 p-3 rounded-lg border border-[#E4DCCF] bg-[#F7F4EE]/50">
                 <div className="flex flex-col">
@@ -973,8 +995,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(savingPrefs.reminderEvent)}
                   onClick={() => handleTogglePref("reminderEvent")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.reminderEvent
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -994,8 +1017,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(savingPrefs.updateEvent)}
                   onClick={() => handleTogglePref("updateEvent")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.updateEvent
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -1015,8 +1039,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(savingPrefs.generalInfo)}
                   onClick={() => handleTogglePref("generalInfo")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.generalInfo
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -1093,10 +1118,9 @@ export default function ProfilePage() {
             <button
               type="button"
               onClick={() => {
-                alert(`Mengunduh E-Ticket #${selectedTicket.ticketId}... Tiket siap dicetak atau ditunjukkan di HP.`);
-                setSelectedTicket(null);
+                window.print();
               }}
-              className="w-full py-2.5 bg-[#315E9E] text-white font-bold text-xs rounded-md hover:bg-[#244777] transition cursor-pointer"
+              className="w-full py-2.5 bg-[#315E9E] text-white font-bold text-xs rounded-md hover:bg-[#244777] transition cursor-pointer print:hidden"
             >
               Unduh / Cetak Tiket (PDF)
             </button>

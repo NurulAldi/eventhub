@@ -55,7 +55,7 @@ export default function EventLocationPreview({
     <div className="flex flex-col gap-2">
       <div
         ref={mapRef}
-        className="h-72 w-full rounded-xl border border-gray-200 bg-gray-100 animate-pulse"
+        className="h-72 w-full rounded-xl border border-gray-200 bg-gray-100"
       />
       <p className="text-xs text-gray-500">{location}</p>
     </div>

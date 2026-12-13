@@ -59,8 +59,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     }
 
     if (body.university !== undefined) {
+      const trimmedUniversity = typeof body.university === "string" ? body.university.trim() : "";
+      if (!trimmedUniversity) {
+        return NextResponse.json({ error: "Nama universitas/instansi wajib diisi." }, { status: 400 });
+      }
       updates.push(`university = $${paramIndex++}`);
-      values.push(typeof body.university === "string" ? body.university.trim() || null : null);
+      values.push(trimmedUniversity);
     }
 
     if (updates.length === 0) {
@@ -144,6 +148,21 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
       await client.query("BEGIN");
       // Putuskan relasi created_by pada event agar foreign key tidak menyebabkan error
       await client.query("UPDATE events SET created_by = NULL WHERE created_by = $1", [id]);
+
+      // Kurangi registered_count pada event yang diikuti user sebelum CASCADE menghapus event_registrations
+      await client.query(
+        `UPDATE events e
+         SET registered_count = GREATEST(0, e.registered_count - reg.cnt),
+             updated_at = CURRENT_TIMESTAMP
+         FROM (
+           SELECT event_id, COUNT(*)::int AS cnt
+           FROM event_registrations
+           WHERE user_id = $1
+           GROUP BY event_id
+         ) reg
+         WHERE e.id = reg.event_id`,
+        [id]
+      );
 
       // Hapus akun user
       deleted = (

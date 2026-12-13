@@ -16,6 +16,7 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setErrorMsg("");
 
     if (!email || !password) {
@@ -26,7 +27,6 @@ export default function LoginPage() {
     setIsLoading(true);
     try {
       const authenticatedUser = await login(email, password);
-      setIsLoading(false);
       router.push(authenticatedUser.role === "admin" ? "/dashboard" : "/profil");
     } catch (error) {
       setIsLoading(false);

@@ -29,6 +29,11 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   useEffect(() => {
     if (!user) return;
     let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      setOffer(null);
+      setError("");
+    });
 
     const loadOffer = async () => {
       const res = await fetch(`/api/events/${encodeURIComponent(id)}/extension`, { cache: "no-store" });

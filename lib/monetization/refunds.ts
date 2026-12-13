@@ -204,8 +204,8 @@ async function finalizeRefundLocked(
     if (refund.status === "rejected") throw new RefundError("Refund ini sudah ditolak.");
 
     const order = (
-      await client.query<{ status: string; amount_idr: number; user_id: string; product_snapshot: { kind: string } }>(
-        "SELECT status, amount_idr, user_id, product_snapshot FROM orders WHERE id = $1 FOR UPDATE",
+      await client.query<{ status: string; amount_idr: number; user_id: string; review_reason: string | null; product_snapshot: { kind: string } }>(
+        "SELECT status, amount_idr, user_id, review_reason, product_snapshot FROM orders WHERE id = $1 FOR UPDATE",
         [refund.order_id]
       )
     ).rows[0];
@@ -250,7 +250,12 @@ async function finalizeRefundLocked(
         `Refund ${method === "api" ? "via Midtrans" : "manual"} dikonfirmasi`
       );
     }
-    if (plan.full) {
+    const isPartialRefundReview =
+      !plan.full &&
+      order.status === expectedNextStatus &&
+      typeof order.review_reason === "string" &&
+      order.review_reason.startsWith("Refund parsial");
+    if (plan.full || isPartialRefundReview) {
       await client.query("UPDATE orders SET needs_review = FALSE, review_reason = NULL WHERE id = $1", [refund.order_id]);
     }
 

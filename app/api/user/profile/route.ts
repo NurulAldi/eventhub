@@ -33,6 +33,10 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Nama lengkap minimal 2 karakter." }, { status: 400 });
     }
 
+    if (currentUser.role === "user" && !university?.trim()) {
+      return NextResponse.json({ error: "Nama universitas/instansi wajib diisi." }, { status: 400 });
+    }
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!email || !emailRegex.test(email)) {
       return NextResponse.json({ error: "Format email tidak valid." }, { status: 400 });
