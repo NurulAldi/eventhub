@@ -773,6 +773,11 @@ export async function updateEvent(
         facilities: [],
       }
     : data;
+  const isAdminStatusOnlyUpdate =
+    Boolean(options.allowRejected) &&
+    Object.keys(data).length > 0 &&
+    Object.keys(data).every((key) => key === "status" || key === "rejectionReason");
+
   const mergedSchedule = {
     eventType: eventData.eventType ?? existing.eventType ?? "event",
     date: eventData.date ?? existing.date,
@@ -784,9 +789,11 @@ export async function updateEvent(
         : eventData.registrationDeadline ?? existing.registrationDeadline,
     time: eventData.time === "" ? undefined : eventData.time ?? existing.time,
   };
-  const scheduleValidation = validateEventInput(mergedSchedule, true);
-  if (!scheduleValidation.valid) {
-    throw new Error(scheduleValidation.errors.join(", "));
+  if (!isAdminStatusOnlyUpdate) {
+    const scheduleValidation = validateEventInput(mergedSchedule, true);
+    if (!scheduleValidation.valid) {
+      throw new Error(scheduleValidation.errors.join(", "));
+    }
   }
 
   const mergedData: Partial<CreateEventDTO> = {
@@ -795,17 +802,21 @@ export async function updateEvent(
     ...(isInformation || eventData.registrationDeadline === "" ? { registrationDeadline: undefined } : {}),
     ...(eventData.time === "" ? { time: undefined } : {}),
   };
+  const targetEventType = eventData.eventType ?? existing.eventType ?? "event";
+  const targetEventMode = eventData.eventMode ?? existing.eventMode ?? "offline";
   const switchedToPhysicalMode =
-    eventData.eventMode !== undefined &&
-    eventData.eventMode !== "online" &&
-    existing.eventMode === "online";
+    targetEventType !== "information" &&
+    targetEventMode !== "online" &&
+    (existing.eventMode === "online" || existing.eventType === "information");
   const coordinateSentInPayload =
     eventData.latitude !== undefined || eventData.longitude !== undefined;
-  const validation = validateEventInput(mergedData, true, {
-    requireCoordinates: switchedToPhysicalMode || coordinateSentInPayload,
-  });
-  if (!validation.valid) {
-    throw new Error(validation.errors.join(", "));
+  if (!isAdminStatusOnlyUpdate) {
+    const validation = validateEventInput(mergedData, true, {
+      requireCoordinates: switchedToPhysicalMode || coordinateSentInPayload,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.errors.join(", "));
+    }
   }
 
   const updates: string[] = [];
@@ -857,14 +868,19 @@ export async function updateEvent(
     params.push(eventData.eventMode);
   }
 
-  if (eventData.latitude !== undefined) {
-    updates.push(`latitude = $${paramIndex++}`);
-    params.push(eventData.latitude);
-  }
+  if (isInformation || targetEventMode === "online") {
+    updates.push(`latitude = NULL`);
+    updates.push(`longitude = NULL`);
+  } else {
+    if (eventData.latitude !== undefined) {
+      updates.push(`latitude = $${paramIndex++}`);
+      params.push(eventData.latitude);
+    }
 
-  if (eventData.longitude !== undefined) {
-    updates.push(`longitude = $${paramIndex++}`);
-    params.push(eventData.longitude);
+    if (eventData.longitude !== undefined) {
+      updates.push(`longitude = $${paramIndex++}`);
+      params.push(eventData.longitude);
+    }
   }
 
   if (eventData.category !== undefined) {

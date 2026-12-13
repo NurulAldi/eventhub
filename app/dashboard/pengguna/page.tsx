@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { apiGetAdminUsers, apiUpdateAdminUser, apiDeleteAdminUser } from "@/lib/api";
@@ -23,6 +23,17 @@ export default function AdminUsersPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
 
+  const reqSeqRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (isAuthLoading) return;
     if (user?.role !== "admin") {
@@ -31,35 +42,44 @@ export default function AdminUsersPage() {
   }, [isAuthLoading, router, user?.role]);
 
   const handleRefresh = async () => {
+    if (isLoading) return;
+    const seq = ++reqSeqRef.current;
     setIsLoading(true);
     setError(null);
     try {
       const data = await apiGetAdminUsers();
-      setUsers(data);
+      if (reqSeqRef.current === seq) {
+        setUsers(data);
+      }
     } catch (err) {
-      console.error("Gagal memuat pengguna:", err);
-      setError(err instanceof Error ? err.message : "Gagal memuat data pengguna.");
+      if (reqSeqRef.current === seq) {
+        console.error("Gagal memuat pengguna:", err);
+        setError(err instanceof Error ? err.message : "Gagal memuat data pengguna.");
+      }
     } finally {
-      setIsLoading(false);
+      if (reqSeqRef.current === seq) {
+        setIsLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (isAuthLoading || user?.role !== "admin") return;
     let isMounted = true;
+    const seq = ++reqSeqRef.current;
 
     apiGetAdminUsers()
       .then((data) => {
-        if (isMounted) setUsers(data);
+        if (isMounted && reqSeqRef.current === seq) setUsers(data);
       })
       .catch((err) => {
-        if (isMounted) {
+        if (isMounted && reqSeqRef.current === seq) {
           console.error("Gagal memuat pengguna:", err);
           setError(err instanceof Error ? err.message : "Gagal memuat data pengguna.");
         }
       })
       .finally(() => {
-        if (isMounted) setIsLoading(false);
+        if (isMounted && reqSeqRef.current === seq) setIsLoading(false);
       });
 
     return () => {
@@ -68,8 +88,12 @@ export default function AdminUsersPage() {
   }, [isAuthLoading, user?.role]);
 
   const showNotification = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setActionSuccessMsg(msg);
-    setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setActionSuccessMsg(null);
     }, 4000);
   };
@@ -190,8 +214,9 @@ export default function AdminUsersPage() {
 
         <button
           type="button"
+          disabled={isLoading}
           onClick={handleRefresh}
-          className="self-start sm:self-auto px-4 py-2 border border-[#E4DCCF] bg-[#FFFCF6] text-[#29374A] hover:bg-[#F0E9DC] rounded-md text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-xs"
+          className="self-start sm:self-auto px-4 py-2 border border-[#E4DCCF] bg-[#FFFCF6] text-[#29374A] hover:bg-[#F0E9DC] rounded-md text-xs font-semibold flex items-center gap-2 transition cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-wait"
         >
           <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />

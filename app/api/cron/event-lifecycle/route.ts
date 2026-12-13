@@ -50,23 +50,39 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Tidak diizinkan." }, { status: 401 });
   }
 
+  let paymentReconcile: unknown = null;
+  let lifecycleResult: Awaited<ReturnType<typeof runEventLifecycleJob>> | null = null;
+  let lifecycleError: unknown = null;
+
   try {
-    const paymentReconcile = await runPaymentReconcile();
-    const result = await runEventLifecycleJob();
-    await releaseStalePromotions().catch((e) => console.error("[CRON_PROMOTION_EXPIRE_ERROR]:", e));
-    const paymentEmails = await deliverDuePaymentEmails().catch((e) => {
-      console.error("[CRON_PAYMENT_EMAIL_ERROR]:", e);
-      return { error: "Pengiriman email pembayaran gagal." };
-    });
-    return NextResponse.json({ ...result, paymentReconcile, paymentEmails }, {
-      status: 200,
-      headers: { "Cache-Control": "no-store" },
-    });
+    paymentReconcile = await runPaymentReconcile();
   } catch (error) {
+    lifecycleError = error;
+    console.error("[CRON_PAYMENT_RECONCILE_ERROR]:", error);
+  }
+
+  try {
+    lifecycleResult = await runEventLifecycleJob();
+  } catch (error) {
+    lifecycleError = lifecycleError ?? error;
     console.error("[CRON_EVENT_LIFECYCLE_ERROR]:", error);
+  }
+
+  await releaseStalePromotions().catch((e) => console.error("[CRON_PROMOTION_EXPIRE_ERROR]:", e));
+  const paymentEmails = await deliverDuePaymentEmails().catch((e) => {
+    console.error("[CRON_PAYMENT_EMAIL_ERROR]:", e);
+    return { error: "Pengiriman email pembayaran gagal." };
+  });
+
+  if (lifecycleError) {
     return NextResponse.json(
-      { error: "Job event lifecycle gagal. Periksa audit cron_job_runs." },
+      { error: "Job event lifecycle gagal. Periksa audit cron_job_runs.", paymentReconcile, paymentEmails },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
+
+  return NextResponse.json({ ...lifecycleResult, paymentReconcile, paymentEmails }, {
+    status: 200,
+    headers: { "Cache-Control": "no-store" },
+  });
 }

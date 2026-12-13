@@ -19,6 +19,7 @@ export default function RegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setErrorMsg("");
     setInfoMsg("");
 
@@ -49,6 +50,7 @@ export default function RegisterPage() {
   };
 
   const handleResendVerification = async () => {
+    if (isResending) return;
     setErrorMsg("");
     setInfoMsg("");
     setIsResending(true);

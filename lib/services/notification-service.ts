@@ -269,6 +269,8 @@ export async function syncUserNotifications(
         );
       }
 
+      if (event.eventType === "information") continue;
+
       const trigger = prefs.eventReminders?.[event.id];
       const triggerDays = trigger === "7d" ? 7 : trigger === "3d" ? 3 : trigger === "1d" ? 1 : null;
 
@@ -345,7 +347,7 @@ export async function syncUserNotifications(
         // Kuota hampir penuh (90%)
         const percentage = event.quota ? Math.round(((event.registeredCount || 0) / event.quota) * 100) : 0;
         if (percentage >= 90 && percentage < 100) {
-          const notifId = `quota-${event.id}-${percentage}`;
+          const notifId = `quota-90-${event.id}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
              VALUES ($1, $2, 'user', 'Kuota hampir penuh', $3, $4, FALSE)

@@ -96,27 +96,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!response.ok) throw new Error(result.error || "Registrasi gagal.");
   };
 
-  const updateProfile = async (data: {
-    name: string;
-    email: string;
-    avatarUrl?: string | null;
-    university?: string | null;
-  }) => {
-    const response = await fetch("/api/user/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Gagal memperbarui profil.");
-    authSeqRef.current += 1;
-    setUser((prev) => ({
-      ...(prev ?? { role: "user" as UserRole }),
-      ...result,
-      avatarText: result.name ? result.name.slice(0, 2).toUpperCase() : "U",
-    }));
-  };
-
   const refreshUser = useCallback(async () => {
     const seq = ++authSeqRef.current;
     try {
@@ -129,6 +108,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Pertahankan state user saat ini jika pemeriksaan sesi gagal sementara.
     }
   }, []);
+
+  const updateProfile = async (data: {
+    name: string;
+    email: string;
+    avatarUrl?: string | null;
+    university?: string | null;
+  }) => {
+    const response = await fetch("/api/user/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (response.status === 503) {
+        await refreshUser();
+      }
+      throw new Error(result.error || "Gagal memperbarui profil.");
+    }
+    authSeqRef.current += 1;
+    setUser((prev) => ({
+      ...(prev ?? { role: "user" as UserRole }),
+      ...result,
+      avatarText: result.name ? result.name.slice(0, 2).toUpperCase() : "U",
+    }));
+  };
 
   const logout = async () => {
     const response = await fetch("/api/auth/logout", { method: "POST" });

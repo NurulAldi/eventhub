@@ -175,20 +175,17 @@ function EventDetailContent({ params }: Props) {
             if (found) {
               setIsRegistered(true);
               setRegisteredTicket(found);
-            } else {
-              try {
-                const serverTickets = await apiGetUserRegistrations();
-                if (isMounted) {
-                  saveRegisteredTickets(user.id, serverTickets, { notify: false });
-                  const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
-                  if (sFound) {
-                    setIsRegistered(true);
-                    setRegisteredTicket(sFound);
-                  }
-                }
-              } catch {
-                // Abaikan jika gagal memuat tiket dari server; state lokal tetap dipakai.
+            }
+            try {
+              const serverTickets = await apiGetUserRegistrations();
+              if (isMounted) {
+                saveRegisteredTickets(user.id, serverTickets, { notify: false });
+                const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
+                setIsRegistered(Boolean(sFound));
+                setRegisteredTicket(sFound || null);
               }
+            } catch {
+              // Abaikan jika gagal memuat tiket dari server; state lokal tetap dipakai.
             }
           }
         }
@@ -232,7 +229,7 @@ function EventDetailContent({ params }: Props) {
 
     loadData();
     return () => { isMounted = false; };
-  }, [id, user]);
+  }, [id, user?.id]);
 
   useEffect(() => {
     if (!event || !user) return;
@@ -382,11 +379,8 @@ function EventDetailContent({ params }: Props) {
   const lifecycleStatus = getEventLifecycleStatus(event);
   const executionStatus = lifecycleStatus.label;
 
-  const registrationDeadlinePassed = Boolean(
-    event.registrationDeadline &&
-    /^\d{4}-\d{2}-\d{2}$/.test(event.registrationDeadline) &&
-    new Date(`${event.registrationDeadline}T23:59:59`).getTime() < new Date().setHours(0, 0, 0, 0)
-  );
+  const registrationDeadlinePassed =
+    lifecycleStatus.deadlineDays !== null && lifecycleStatus.deadlineDays < 0;
   const isClosed = event.eventType !== "information" &&
     (["completed", "cancelled", "rejected"].includes(event.status || "") ||
       registrationDeadlinePassed ||
@@ -395,10 +389,10 @@ function EventDetailContent({ params }: Props) {
   const isBookmarkable = !event.status || ["active", "published"].includes(event.status);
   const popularityLabel = getPopularityLabel(event);
 
-  const quota = event.quota || 1000;
+  const quota = event.quota ?? 1000;
   const registered = event.registeredCount || 0;
-  const isQuotaFull = quota > 0 && registered >= quota;
-  const registrationPercentage = Math.min(100, Math.round((registered / quota) * 100));
+  const isQuotaFull = quota <= 0 || registered >= quota;
+  const registrationPercentage = quota > 0 ? Math.min(100, Math.round((registered / quota) * 100)) : 100;
 
   const handleOpenRegistration = () => {
     if (event.eventType === "information") return;
@@ -1078,6 +1072,11 @@ function EventDetailContent({ params }: Props) {
                     <div>
                       <h3 className="font-bold text-base text-gray-900">{event.organizer}</h3>
                       <p className="text-xs text-gray-500 mt-0.5">Official Event Organizer</p>
+                      {event.contactPic && (
+                        <p className="text-sm font-medium text-gray-800 mt-2">
+                          Kontak / PIC: <span className="font-semibold text-blue-700">{event.contactPic}</span>
+                        </p>
+                      )}
                       <p className="text-xs text-gray-600 mt-2">
                         Penyelenggara terverifikasi di sistem EventHub Kampus. Pertanyaan dapat ditujukan melalui kanal resmi penyelenggara.
                       </p>
@@ -1202,12 +1201,16 @@ function EventDetailContent({ params }: Props) {
                 <p className="text-xs text-gray-500 mt-1 leading-relaxed">
                   Hubungi tim bantuan jika Anda mengalami kendala saat melakukan pendaftaran.
                 </p>
-                <Link
-                  href="/pengajuan-event"
-                  className="mt-3 inline-block w-full py-2 bg-white border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-100 transition"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("kontak");
+                    window.scrollTo({ top: 320, behavior: "smooth" });
+                  }}
+                  className="mt-3 inline-block w-full py-2 bg-white border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-100 transition cursor-pointer"
                 >
                   Ajukan Pertanyaan
-                </Link>
+                </button>
               </div>
             </div>
           </div>

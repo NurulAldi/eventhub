@@ -9,9 +9,10 @@ import {
   assertCanReserve,
   cancelReservationForOrder,
   createReservation,
+  toPromotable,
   type PromotionEventRow,
 } from "@/lib/monetization/promotions";
-import { promotionKindToType, type PromotionType } from "@/lib/monetization/promotion-rules";
+import { getPromotionEligibility, promotionKindToType, type PromotionType } from "@/lib/monetization/promotion-rules";
 import {
   computeExtensionWindow,
   getExtensionEligibility,
@@ -158,6 +159,7 @@ interface CheckoutInput {
   sku: string;
   idempotencyKey?: string | null;
   finishUrl?: string;
+  finishBaseUrl?: string;
   /** Wajib untuk produk listing_extension; diabaikan untuk akses posting. */
   eventId?: string | null;
 }
@@ -195,6 +197,7 @@ export async function createCheckoutOrder(
   let orderId: string;
   let orderCreatedAt: Date;
   let snapshot: ProductSnapshot;
+  let resolvedEventId: string | null = null;
   try {
     // Kedaluwarsakan order pending sebelum mengunci row user untuk menghindari deadlock AB-BA.
     await expireStaleOrders(input.user.id);
@@ -228,12 +231,16 @@ export async function createCheckoutOrder(
       promoEvent =
         (
           await client.query<PromotionEventRow>(
-            `SELECT ${PROMOTION_EVENT_COLUMNS} FROM events WHERE id = $1 FOR SHARE`,
+            `SELECT ${PROMOTION_EVENT_COLUMNS} FROM events WHERE id = $1`,
             [input.eventId]
           )
         ).rows[0] ?? null;
       if (!promoEvent || promoEvent.created_by !== input.user.id) {
         throw new CheckoutError("Event tidak ditemukan.", 404);
+      }
+      const eligibility = getPromotionEligibility(toPromotable(promoEvent), product.duration_days, new Date());
+      if (!eligibility.eligible) {
+        throw new CheckoutError(eligibility.message ?? "Event tidak layak untuk promosi.", 409);
       }
       eventId = promoEvent.id;
     }
@@ -331,6 +338,7 @@ export async function createCheckoutOrder(
     );
     orderId = inserted.rows[0].id;
     orderCreatedAt = new Date(inserted.rows[0].created_at);
+    resolvedEventId = eventId;
     await client.query(
       `INSERT INTO order_status_history (order_id, from_status, to_status, reason)
        VALUES ($1, NULL, 'pending', 'Order dibuat')`,
@@ -354,6 +362,17 @@ export async function createCheckoutOrder(
   }
 
   // Panggilan jaringan ke provider dilakukan di luar transaksi database.
+  const resolvedFinishUrl =
+    input.finishUrl ??
+    (input.finishBaseUrl
+      ? `${input.finishBaseUrl}${
+          snapshot.kind === "posting_access"
+            ? "/langganan"
+            : snapshot.kind === "listing_extension"
+              ? `/perpanjang/${encodeURIComponent(resolvedEventId ?? "")}`
+              : `/promosi/${encodeURIComponent(resolvedEventId ?? "")}`
+        }`
+      : undefined);
   try {
     const snap = await createSnapTransaction({
       orderId,
@@ -362,7 +381,7 @@ export async function createCheckoutOrder(
       expiresInMinutes: ORDER_TTL_MINUTES,
       startTime: orderCreatedAt,
       customer: { name: input.user.name, email: input.user.email },
-      finishUrl: input.finishUrl,
+      finishUrl: resolvedFinishUrl,
     });
     await query(
       `UPDATE orders SET provider_token = $2, provider_redirect_url = $3, updated_at = CURRENT_TIMESTAMP

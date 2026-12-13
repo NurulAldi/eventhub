@@ -58,8 +58,8 @@ export default function VerifyEmailPage() {
           </Link>
         )}
         {state === "error" && (
-          <Link href="/register" className="text-sm font-bold text-[#315E9E] hover:underline">
-            Kembali ke pendaftaran
+          <Link href={user ? "/profil" : "/register"} className="text-sm font-bold text-[#315E9E] hover:underline">
+            {user ? "Kembali ke Profil" : "Kembali ke pendaftaran"}
           </Link>
         )}
       </div>

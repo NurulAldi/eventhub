@@ -17,30 +17,69 @@ const rupiah = (v: number) => `Rp${v.toLocaleString("id-ID")}`;
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" }) : "-";
 
+interface StatusNotice {
+  tone: "success" | "warning" | "error";
+  text: string;
+}
+
+function getOrderStatusNotice(status: string): StatusNotice | null {
+  switch (status) {
+    case "paid":
+      return { tone: "success", text: "Pembayaran berhasil! Masa tampil event Anda telah diperpanjang." };
+    case "refund_pending":
+      return {
+        tone: "warning",
+        text: "Pembayaran diterima, namun masa tenggang perpanjangan sudah habis atau event tidak lagi memenuhi syarat. Pengembalian dana (refund) sedang diproses.",
+      };
+    case "paid_late":
+      return {
+        tone: "warning",
+        text: "Pembayaran diterima setelah batas waktu order berakhir. Pengembalian dana sedang diproses.",
+      };
+    case "refunded":
+      return { tone: "warning", text: "Pembayaran untuk order ini telah dikembalikan (refund)." };
+    case "failed":
+      return { tone: "error", text: "Pembayaran gagal diproses. Silakan coba lagi." };
+    case "cancelled":
+      return { tone: "error", text: "Pembayaran dibatalkan." };
+    case "expired":
+      return { tone: "error", text: "Batas waktu pembayaran order telah berakhir." };
+    default:
+      return null;
+  }
+}
+
 function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const searchParams = useSearchParams();
   const { user, isLoading } = useAuth();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [error, setError] = useState("");
+  const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [busySku, setBusySku] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
     let active = true;
+    let reqSeq = 0;
     Promise.resolve().then(() => {
       if (!active) return;
       setOffer(null);
       setError("");
+      setStatusNotice(null);
     });
 
     const loadOffer = async () => {
+      const seq = ++reqSeq;
       const res = await fetch(`/api/events/${encodeURIComponent(id)}/extension`, { cache: "no-store" });
       const data = await res.json();
-      if (!active) return;
+      if (!active || seq !== reqSeq) return;
       if (!res.ok) setError(data.error || "Gagal memuat opsi perpanjangan.");
-      else setOffer(data);
+      else {
+        setError("");
+        setOffer(data);
+      }
     };
 
     // Muat penawaran langsung tanpa menunggu panggilan jaringan ke Midtrans agar konten cepat tampil.
@@ -60,6 +99,8 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
           const { order } = await res.json();
           if (order.status !== "pending") {
             sessionStorage.removeItem("eventhub_last_order");
+            const notice = getOrderStatusNotice(order.status);
+            if (active && notice) setStatusNotice(notice);
             await loadOffer();
           }
         } catch (err) {
@@ -86,6 +127,7 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const buy = async (sku: string) => {
     setBusySku(sku);
     setError("");
+    setStatusNotice(null);
     try {
       const res = await fetch("/api/checkout", {
         method: "POST",
@@ -118,6 +160,20 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
       {syncing && (
         <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
           Memeriksa status pembayaran terbaru…
+        </p>
+      )}
+      {statusNotice && (
+        <p
+          role="status"
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            statusNotice.tone === "success"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : statusNotice.tone === "warning"
+                ? "border-amber-200 bg-amber-50 text-amber-900"
+                : "border-red-200 bg-red-50 text-red-900"
+          }`}
+        >
+          {statusNotice.text}
         </p>
       )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

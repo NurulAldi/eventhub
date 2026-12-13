@@ -72,7 +72,7 @@ function CalendarPageContent() {
     let isMounted = true;
     async function loadCalendarEvents() {
       try {
-        const data = await apiGetEvents({ sortBy: "deadline-terdekat" });
+        const data = await apiGetEvents({ sortBy: "terbaru" });
         if (isMounted) {
           setEvents(data.filter((event) => event.eventType !== "information"));
           setError(null);
@@ -139,8 +139,20 @@ function CalendarPageContent() {
     return `${currentYear ?? 0}-${m}-${d}`;
   };
 
+  const getEventEndDateStr = (startDateStr: string, durationDays?: number): string => {
+    const days = Math.max(1, durationDays || 1);
+    if (days === 1) return startDateStr;
+    const [y, m, d] = startDateStr.split("-").map(Number);
+    if (!y || !m || !d) return startDateStr;
+    return new Date(Date.UTC(y, m - 1, d + days - 1)).toISOString().slice(0, 10);
+  };
+
   const getEventsForDate = (dateStr: string): Event[] =>
-    events.filter((e) => e.date === dateStr);
+    events.filter((e) => {
+      if (!e.date) return false;
+      const endDate = getEventEndDateStr(e.date, e.durationDays);
+      return dateStr >= e.date && dateStr <= endDate;
+    });
 
   const selectedDayEvents = selectedDateStr ? getEventsForDate(selectedDateStr) : [];
 

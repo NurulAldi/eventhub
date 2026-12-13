@@ -47,9 +47,17 @@ export function toPromotable(row: PromotionEventRow): PromotableEvent {
 export async function releaseStalePromotions(client?: PoolClient): Promise<void> {
   const run = (sql: string) => (client ? client.query(sql) : query(sql));
   await run(`UPDATE event_promotions SET status = 'expired', updated_at = CURRENT_TIMESTAMP
-              WHERE status = 'active' AND ends_at <= CURRENT_TIMESTAMP`);
+              WHERE id IN (
+                SELECT id FROM event_promotions
+                WHERE status = 'active' AND ends_at <= CURRENT_TIMESTAMP
+                FOR UPDATE SKIP LOCKED
+              )`);
   await run(`UPDATE event_promotions SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-              WHERE status = 'reserved' AND reserved_until <= CURRENT_TIMESTAMP`);
+              WHERE id IN (
+                SELECT id FROM event_promotions
+                WHERE status = 'reserved' AND reserved_until <= CURRENT_TIMESTAMP
+                FOR UPDATE SKIP LOCKED
+              )`);
 }
 
 /** Kunci advisory transaksi per slot (Featured global / Pin per kategori). */
@@ -103,7 +111,15 @@ export async function assertCanReserve(
   await lockSlot(client, type, category);
   await releaseStalePromotions(client);
 
-  const eligibility = getPromotionEligibility(toPromotable(event), durationDays, new Date());
+  const lockedEvent = (
+    await client.query<PromotionEventRow>(
+      `SELECT ${PROMOTION_EVENT_COLUMNS} FROM events WHERE id = $1 FOR SHARE`,
+      [event.id]
+    )
+  ).rows[0];
+  if (!lockedEvent) throw new PromotionError("Event tidak ditemukan.", 404);
+
+  const eligibility = getPromotionEligibility(toPromotable(lockedEvent), durationDays, new Date());
   if (!eligibility.eligible) throw new PromotionError(eligibility.message ?? "Event tidak layak.", 409);
   if (await eventHasPlacement(client, event.id)) {
     throw new PromotionError("Event ini sudah memiliki promosi aktif atau sedang diproses.", 409);
@@ -156,6 +172,24 @@ export async function activatePromotionForOrder(
   orderId: string,
   paidAt: Date
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const initialPromo = (
+    await client.query<{
+      id: string;
+      event_id: string;
+      type: PromotionType;
+      category: string | null;
+      duration_days: number;
+      status: string;
+    }>("SELECT id, event_id, type, category, duration_days, status FROM event_promotions WHERE order_id = $1", [
+      orderId,
+    ])
+  ).rows[0];
+  if (!initialPromo) return { ok: false, reason: "Reservasi promosi tidak ditemukan." };
+  if (initialPromo.status === "active") return { ok: true };
+
+  await lockSlot(client, initialPromo.type, initialPromo.category);
+  await releaseStalePromotions(client);
+
   const promo = (
     await client.query<{
       id: string;
@@ -164,13 +198,12 @@ export async function activatePromotionForOrder(
       category: string | null;
       duration_days: number;
       status: string;
-    }>("SELECT * FROM event_promotions WHERE order_id = $1 FOR UPDATE", [orderId])
+    }>("SELECT id, event_id, type, category, duration_days, status FROM event_promotions WHERE order_id = $1 FOR UPDATE", [
+      orderId,
+    ])
   ).rows[0];
   if (!promo) return { ok: false, reason: "Reservasi promosi tidak ditemukan." };
   if (promo.status === "active") return { ok: true };
-
-  await lockSlot(client, promo.type, promo.category);
-  await releaseStalePromotions(client);
 
   const event = (
     await client.query<PromotionEventRow>(
@@ -216,6 +249,7 @@ export interface PromotionOffer {
   event: { id: string; title: string; category: string; status: string };
   eligibility: PromotionEligibility;
   current: {
+    orderId: string | null;
     type: PromotionType;
     category: string | null;
     endsAt: string | null;
@@ -247,6 +281,7 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
   const eligibility = getPromotionEligibility(promotable, Math.min(...PROMOTION_DURATIONS), now);
 
   const currentRow = await queryOne<{
+    order_id: string | null;
     type: PromotionType;
     category: string | null;
     ends_at: Date | string | null;
@@ -254,7 +289,7 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
     provider_redirect_url: string | null;
     expires_at: Date | string | null;
   }>(
-    `SELECT ep.type, ep.category, ep.ends_at, ep.status, o.provider_redirect_url, o.expires_at
+    `SELECT ep.order_id, ep.type, ep.category, ep.ends_at, ep.status, o.provider_redirect_url, o.expires_at
        FROM event_promotions ep
        LEFT JOIN orders o ON o.id = ep.order_id
       WHERE ep.event_id = $1 AND ep.status IN ('reserved', 'active') LIMIT 1`,
@@ -262,6 +297,7 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
   );
   const current = currentRow
     ? {
+        orderId: currentRow.order_id ?? null,
         type: currentRow.type,
         category: currentRow.category,
         endsAt: currentRow.ends_at ? new Date(currentRow.ends_at).toISOString() : null,

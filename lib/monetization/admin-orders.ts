@@ -20,6 +20,7 @@ export interface AdminOrderRow {
 }
 
 export async function listAdminOrders(filters: {
+  id?: string;
   status?: string;
   review?: boolean;
   q?: string;
@@ -27,6 +28,10 @@ export async function listAdminOrders(filters: {
 }): Promise<AdminOrderRow[]> {
   const where: string[] = [];
   const params: unknown[] = [];
+  if (filters.id) {
+    params.push(filters.id);
+    where.push(`o.id = $${params.length}`);
+  }
   if (filters.status) {
     params.push(filters.status);
     where.push(`o.status = $${params.length}`);
@@ -86,7 +91,7 @@ export async function getAdminOrderDetail(orderId: string) {
 }
 
 async function listAdminOrdersById(id: string): Promise<AdminOrderRow[]> {
-  return listAdminOrders({ q: id, limit: 1 });
+  return listAdminOrders({ id, limit: 1 });
 }
 
 export interface PaymentSummary {

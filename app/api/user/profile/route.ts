@@ -42,7 +42,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Format email tidak valid." }, { status: 400 });
     }
 
-    const emailChanged = emailProvided && email !== currentUser.email;
+    const emailChanged = emailProvided && email.toLowerCase() !== currentUser.email.toLowerCase();
     const verification = emailChanged ? createEmailVerificationToken() : null;
 
     if (emailChanged) {

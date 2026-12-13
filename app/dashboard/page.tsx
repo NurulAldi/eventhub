@@ -28,7 +28,8 @@ export default function AdminDashboardPage() {
       ? viewDetailEvent.registrationUrl
       : null;
   const [revisionNote, setRevisionNote] = useState<{ event: Event; note: string } | null>(null);
-  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [updatingStatusIds, setUpdatingStatusIds] = useState<Set<string>>(() => new Set());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const reqSeqRef = useRef(0);
 
   const loadAdminData = () => {
@@ -104,19 +105,27 @@ export default function AdminDashboardPage() {
 
   // Action: Delete Event (API)
   const handleDeleteEvent = async (id: string, title: string) => {
-    if (confirm(`Apakah Anda yakin ingin menghapus event "${title}" dari database?`)) {
-      try {
-        await apiDeleteEvent(id);
-        setEventList((prev) => prev.filter((e) => e.id !== id));
-        alert(`Event "${title}" berhasil dihapus.`);
-      } catch (err) {
-        alert(err instanceof Error ? err.message : "Gagal menghapus event.");
-      }
+    if (deletingIds.has(id)) return;
+    if (!confirm(`Apakah Anda yakin ingin menghapus event "${title}" dari database?`)) return;
+    setDeletingIds((prev) => new Set(prev).add(id));
+    try {
+      await apiDeleteEvent(id);
+      setEventList((prev) => prev.filter((e) => e.id !== id));
+      alert(`Event "${title}" berhasil dihapus.`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Gagal menghapus event.");
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleUpdateEventStatus = async (event: Event, status: EventStatus) => {
-    setUpdatingStatusId(event.id);
+    if (updatingStatusIds.has(event.id)) return;
+    setUpdatingStatusIds((prev) => new Set(prev).add(event.id));
     try {
       const updated = await apiUpdateEvent(event.id, { status });
       setEventList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
@@ -124,7 +133,11 @@ export default function AdminDashboardPage() {
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal mengubah status event.");
     } finally {
-      setUpdatingStatusId(null);
+      setUpdatingStatusIds((prev) => {
+        const next = new Set(prev);
+        next.delete(event.id);
+        return next;
+      });
     }
   };
 
@@ -140,10 +153,12 @@ export default function AdminDashboardPage() {
   // Action: Submit Revision Note
   const handleSubmitRevisionNote = async () => {
     if (!revisionNote || !revisionNote.note.trim()) return;
+    const targetId = revisionNote.event.id;
+    if (updatingStatusIds.has(targetId)) return;
 
-    setUpdatingStatusId(revisionNote.event.id);
+    setUpdatingStatusIds((prev) => new Set(prev).add(targetId));
     try {
-      const updated = await apiUpdateEvent(revisionNote.event.id, {
+      const updated = await apiUpdateEvent(targetId, {
         status: "needs_revision",
         rejectionReason: revisionNote.note.trim(),
       });
@@ -170,7 +185,11 @@ export default function AdminDashboardPage() {
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal menyimpan catatan perbaikan.");
     } finally {
-      setUpdatingStatusId(null);
+      setUpdatingStatusIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 
@@ -424,7 +443,7 @@ export default function AdminDashboardPage() {
                             <select
                               aria-label={`Ubah status ${evt.title}`}
                               value={reviewStatus}
-                              disabled={updatingStatusId === evt.id}
+                              disabled={updatingStatusIds.has(evt.id)}
                               onChange={(e) => handleStatusSelect(evt, e.target.value as EventStatus)}
                               className={`inline-flex max-w-44 items-center rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 ${statusColors[reviewStatus] || statusColors.pending_review}`}
                             >
@@ -445,10 +464,11 @@ export default function AdminDashboardPage() {
                             </button>
                             <button
                               type="button"
+                              disabled={deletingIds.has(evt.id)}
                               onClick={() => handleDeleteEvent(evt.id, evt.title)}
-                              className="px-2 py-1 text-xs font-semibold text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition cursor-pointer"
+                              className="px-2 py-1 text-xs font-semibold text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition cursor-pointer disabled:cursor-wait disabled:opacity-50"
                             >
-                              Hapus
+                              {deletingIds.has(evt.id) ? "Menghapus..." : "Hapus"}
                             </button>
                           </div>
                         </td>
@@ -693,8 +713,9 @@ export default function AdminDashboardPage() {
               </h3>
               <button
                 type="button"
+                disabled={updatingStatusIds.has(revisionNote.event.id)}
                 onClick={() => setRevisionNote(null)}
-                className="text-[#92959C] hover:text-[#6F7580] cursor-pointer"
+                className="text-[#92959C] hover:text-[#6F7580] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 ✕
               </button>
@@ -721,15 +742,16 @@ export default function AdminDashboardPage() {
             <div className="flex items-center justify-end gap-2 pt-4 border-t border-[#ECE5DA]">
               <button
                 type="button"
+                disabled={updatingStatusIds.has(revisionNote.event.id)}
                 onClick={() => setRevisionNote(null)}
-                className="px-4 py-2 border border-[#E4DCCF] text-[#29374A] rounded-md text-xs font-semibold hover:bg-[#F7F4EE] cursor-pointer"
+                className="px-4 py-2 border border-[#E4DCCF] text-[#29374A] rounded-md text-xs font-semibold hover:bg-[#F7F4EE] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={handleSubmitRevisionNote}
-                disabled={!revisionNote.note.trim() || updatingStatusId === revisionNote.event.id}
+                disabled={!revisionNote.note.trim() || updatingStatusIds.has(revisionNote.event.id)}
                 className="px-4 py-2 bg-orange-600 text-white rounded-md text-xs font-bold hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 Simpan Catatan Revisi

@@ -111,9 +111,13 @@ export function getReminderPreferences(userId: string): Record<string, ReminderT
 }
 
 let reminderWriteQueue = Promise.resolve();
+let reminderMutationSeq = 0;
+let pendingReminderWrites = 0;
 
 export function setReminderPreference(userId: string, eventId: string, trigger: ReminderTrigger | null) {
   if (!userId || !eventId) return;
+  reminderMutationSeq += 1;
+  pendingReminderWrites += 1;
   const previousPreferences = getReminderPreferences(userId);
   const previousTrigger = previousPreferences[eventId];
   const preferences = { ...previousPreferences };
@@ -142,6 +146,8 @@ export function setReminderPreference(userId: string, eventId: string, trigger: 
         }
         localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(currentPreferences));
         window.dispatchEvent(new Event(notificationChangeEvent));
+      } finally {
+        pendingReminderWrites = Math.max(0, pendingReminderWrites - 1);
       }
     });
 }
@@ -172,14 +178,15 @@ export function saveNotifiedSubmissionStatus(userId: string, eventId: string, st
 
 export async function syncNotificationsWithServer(userId: string, role: NotificationRole): Promise<void> {
   if (!userId) return;
+  const seqAtStart = reminderMutationSeq;
   try {
     const [prefs, notifs] = await Promise.all([
       apiGetNotificationPreferences().catch(() => null),
-      apiSyncNotifications(role).catch(() => apiGetNotifications(role).catch(() => [])),
+      apiSyncNotifications(role).catch(() => apiGetNotifications(role)),
     ]);
 
     if (prefs) {
-      if (prefs.eventReminders) {
+      if (prefs.eventReminders && pendingReminderWrites === 0 && reminderMutationSeq === seqAtStart) {
         localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(prefs.eventReminders));
       }
       localStorage.setItem(
@@ -193,10 +200,14 @@ export async function syncNotificationsWithServer(userId: string, role: Notifica
     if (Array.isArray(notifs)) {
       const localNotifs = readNotifications(userId);
 
-      // Pertahankan status 'read' hanya jika konten notifikasi belum berubah di server
+      // Pertahankan status 'read' hanya jika konten & timestamp notifikasi belum berubah di server
       const mergedServerNotifs = notifs.map((n) => {
         const local = localNotifs.find((l) => l.id === n.id);
-        const sameContent = local && local.message === n.message && local.href === n.href;
+        const sameContent =
+          local &&
+          local.message === n.message &&
+          local.href === n.href &&
+          local.createdAt === n.createdAt;
         return sameContent && local.read ? { ...n, read: true } : n;
       });
 
@@ -210,6 +221,7 @@ export async function syncNotificationsWithServer(userId: string, role: Notifica
     }
   } catch (error) {
     console.error("Gagal sinkronisasi notifikasi dengan server:", error);
+    throw error;
   }
 }
 

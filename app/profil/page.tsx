@@ -78,6 +78,7 @@ export default function ProfilePage() {
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
   const [wishlistError, setWishlistError] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState<Record<string, boolean>>({});
+  const [isPrefsLoaded, setIsPrefsLoaded] = useState(false);
   const [prefError, setPrefError] = useState<string | null>(null);
   const savedEventsCacheRef = useRef<Map<string, Event>>(new Map());
   const editCloseTimerRef = useRef<number | null>(null);
@@ -236,6 +237,8 @@ export default function ProfilePage() {
         }
       } catch (err) {
         console.error("Gagal memuat preferensi notifikasi:", err);
+      } finally {
+        if (isMounted) setIsPrefsLoaded(true);
       }
     }
 
@@ -320,7 +323,7 @@ export default function ProfilePage() {
   }, [authUser?.id, isAuthLoading]);
 
   const handleTogglePref = async (key: "reminderEvent" | "updateEvent" | "generalInfo") => {
-    if (savingPrefs[key]) return;
+    if (!isPrefsLoaded || savingPrefs[key]) return;
     const nextVal = !notificationPrefs[key];
     setPrefError(null);
     setSavingPrefs((prev) => ({ ...prev, [key]: true }));
@@ -450,7 +453,7 @@ export default function ProfilePage() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUser) return;
+    if (!authUser || isSavingProfile) return;
     if (!editName.trim()) {
       setProfileError("Nama lengkap wajib diisi.");
       return;
@@ -459,9 +462,14 @@ export default function ProfilePage() {
       setProfileError("Email wajib diisi.");
       return;
     }
+    if (authUser.role === "user" && !editUniversity.trim()) {
+      setProfileError("Universitas / instansi wajib diisi.");
+      return;
+    }
 
     setIsSavingProfile(true);
     setProfileError(null);
+    setProfileSuccess(null);
 
     try {
       let finalAvatarUrl: string | null = null;
@@ -838,7 +846,21 @@ export default function ProfilePage() {
           {/* Tab 1: Event Diikuti (E-Tickets) */}
           {activeTab === "registered" && (
             <div className="p-6 flex flex-col gap-4">
-              {registeredEvents.map((ticket) => (
+              {registeredEvents.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-[#E4DCCF] rounded-lg bg-[#F7F4EE]/40 flex flex-col items-center gap-3">
+                  <p className="text-sm font-semibold text-[#29374A]">Belum ada event yang diikuti</p>
+                  <p className="text-xs text-[#6F7580] max-w-sm">
+                    Anda belum mendaftar ke event mana pun. Jelajahi berbagai event menarik dan daftar sekarang.
+                  </p>
+                  <Link
+                    href="/event"
+                    className="px-4 py-2 bg-[#315E9E] text-white font-semibold text-xs rounded-md hover:bg-[#244777] transition"
+                  >
+                    Jelajahi Event &rarr;
+                  </Link>
+                </div>
+              ) : (
+                registeredEvents.map((ticket) => (
                 (() => {
                   const eventStatus = registeredEventStatuses[ticket.eventId];
                   const isCancelled = eventStatus === "cancelled";
@@ -900,7 +922,8 @@ export default function ProfilePage() {
                 </div>
                   );
                 })()
-              ))}
+              ))
+              )}
             </div>
           )}
 
@@ -912,7 +935,21 @@ export default function ProfilePage() {
                   {wishlistError}
                 </div>
               )}
-              {savedEvents.map((evt) => {
+              {savedEvents.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-[#E4DCCF] rounded-lg bg-[#F7F4EE]/40 flex flex-col items-center gap-3">
+                  <p className="text-sm font-semibold text-[#29374A]">Belum ada event yang disimpan</p>
+                  <p className="text-xs text-[#6F7580] max-w-sm">
+                    Simpan event yang menarik perhatian Anda agar mudah ditemukan dan diingatkan kembali nanti.
+                  </p>
+                  <Link
+                    href="/event"
+                    className="px-4 py-2 bg-[#315E9E] text-white font-semibold text-xs rounded-md hover:bg-[#244777] transition"
+                  >
+                    Jelajahi Event &rarr;
+                  </Link>
+                </div>
+              ) : (
+                savedEvents.map((evt) => {
                 const lifecycle = getEventLifecycleStatus(evt);
 
                 return (
@@ -966,7 +1003,8 @@ export default function ProfilePage() {
                   </div>
                 </div>
                 );
-              })}
+              })
+              )}
             </div>
           )}
         </div>
@@ -995,7 +1033,7 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(savingPrefs.reminderEvent)}
+                  disabled={!isPrefsLoaded || Boolean(savingPrefs.reminderEvent)}
                   onClick={() => handleTogglePref("reminderEvent")}
                   className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.reminderEvent
@@ -1017,7 +1055,7 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(savingPrefs.updateEvent)}
+                  disabled={!isPrefsLoaded || Boolean(savingPrefs.updateEvent)}
                   onClick={() => handleTogglePref("updateEvent")}
                   className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.updateEvent
@@ -1039,7 +1077,7 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(savingPrefs.generalInfo)}
+                  disabled={!isPrefsLoaded || Boolean(savingPrefs.generalInfo)}
                   onClick={() => handleTogglePref("generalInfo")}
                   className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                     notificationPrefs.generalInfo
@@ -1241,11 +1279,12 @@ export default function ProfilePage() {
               {/* Universitas / Instansi */}
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="edit-univ" className="font-bold text-[#29374A]">
-                  Universitas / Instansi
+                  Universitas / Instansi {authUser.role === "user" && <span className="text-red-500">*</span>}
                 </label>
                 <input
                   id="edit-univ"
                   type="text"
+                  required={authUser.role === "user"}
                   value={editUniversity}
                   onChange={(e) => setEditUniversity(e.target.value)}
                   placeholder="Contoh: Universitas Indonesia"

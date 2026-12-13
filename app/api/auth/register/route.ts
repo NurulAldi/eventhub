@@ -25,6 +25,16 @@ export async function POST(request: NextRequest) {
     }
 
     const { name, email, university, password } = validation.data;
+    const pendingConflict = await queryOne<{ id: string }>(
+      `SELECT id FROM users WHERE LOWER(pending_email) = LOWER($1) LIMIT 1`,
+      [email]
+    );
+    if (pendingConflict) {
+      return NextResponse.json(
+        { error: "Email tersebut sedang menunggu verifikasi pada akun lain." },
+        { status: 409 }
+      );
+    }
     const verification = createEmailVerificationToken();
     const user = await queryOne<{ id: string }>(
       `INSERT INTO users (

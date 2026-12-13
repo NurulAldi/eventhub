@@ -53,9 +53,7 @@ export async function POST(request: NextRequest) {
       sku,
       eventId,
       idempotencyKey,
-      finishUrl: appUrl
-        ? `${appUrl}${eventId ? `/${sku.startsWith("extend_") ? "perpanjang" : "promosi"}/${encodeURIComponent(eventId)}` : "/langganan"}`
-        : undefined,
+      finishBaseUrl: appUrl || undefined,
     });
     return NextResponse.json({ order, reused }, { status: reused ? 200 : 201 });
   } catch (error) {

@@ -8,7 +8,7 @@ export async function GET() {
   try {
     await requireAdmin();
     const result = await queryOne<{ total_users: string }>(
-      "SELECT COUNT(*)::text AS total_users FROM users WHERE role = 'user' AND is_active = TRUE"
+      "SELECT COUNT(*)::text AS total_users FROM users WHERE role = 'user'"
     );
 
     return NextResponse.json({

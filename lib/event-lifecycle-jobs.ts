@@ -261,9 +261,14 @@ export async function runEventLifecycleJob(): Promise<EventLifecycleJobResult> {
        RETURNING key_hash`
     );
     const emails = await claimDueReminders();
-    const deliveryResults = await Promise.all(
+    const settledDeliveries = await Promise.allSettled(
       emails.map((email) => deliverLifecycleReminder(email))
     );
+    const deliveryResults = settledDeliveries.flatMap((entry) => {
+      if (entry.status === "fulfilled") return [entry.value];
+      console.error("[LIFECYCLE_REMINDER_DELIVERY_ERROR]:", entry.reason);
+      return [];
+    });
     const result = {
       runId: jobRun.id,
       remindersQueued,

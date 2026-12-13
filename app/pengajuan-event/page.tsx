@@ -72,6 +72,7 @@ function ImageUploadField({
   className?: string;
 }) {
   const [selectedFile, setSelectedFile] = useState<File>();
+  const [fileError, setFileError] = useState<string | null>(null);
   const previewUrl = useMemo(() => selectedFile ? URL.createObjectURL(selectedFile) : "", [selectedFile]);
 
   useEffect(() => {
@@ -79,6 +80,16 @@ function ImageUploadField({
   }, [previewUrl]);
 
   const selectFile = (file: File) => {
+    const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+    if (!allowedTypes.has(file.type)) {
+      setFileError("Format gambar harus JPG, PNG, WEBP, atau GIF.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFileError("Ukuran gambar maksimal 5 MB.");
+      return;
+    }
+    setFileError(null);
     setSelectedFile(file);
     onChange("");
     onFileSelect?.(file);
@@ -133,6 +144,7 @@ function ImageUploadField({
           <span className="mt-1 text-xs text-[#6F7580]">JPG, PNG, WEBP, GIF maksimal 5 MB</span>
         </label>
       )}
+      {fileError && <p className="mt-1.5 text-xs font-medium text-red-600">{fileError}</p>}
     </div>
   );
 }
@@ -209,11 +221,20 @@ export default function EventSubmissionPage() {
   }, [editTargetId, user?.name]);
 
   useEffect(() => {
+    if (isAuthLoading || !user || user.role !== "user") return;
+    let isMounted = true;
     const timer = window.setTimeout(() => {
       const eventId = new URLSearchParams(window.location.search).get("edit");
       if (!eventId) return;
       setEditTargetId(eventId);
       void apiGetEventById(eventId).then((event) => {
+        if (!isMounted) return;
+        if (event.createdBy && event.createdBy !== user.id) {
+          const reason = "Anda tidak memiliki izin untuk mengedit pengajuan event ini.";
+          setEditBlockedReason(reason);
+          setError(reason);
+          return;
+        }
         if (["rejected", "completed", "cancelled"].includes(event.status || "") || Boolean(event.archivedAt)) {
           const reason = event.archivedAt
             ? "Event yang telah diarsipkan tidak dapat diedit."
@@ -274,11 +295,15 @@ export default function EventSubmissionPage() {
         });
         setEditingEventId(eventId);
       }).catch((loadError) => {
+        if (!isMounted) return;
         setError(loadError instanceof Error ? loadError.message : "Gagal memuat pengajuan event.");
       });
     }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+    return () => {
+      isMounted = false;
+      window.clearTimeout(timer);
+    };
+  }, [isAuthLoading, user]);
 
   const update = <K extends keyof typeof form>(field: K, value: typeof form[K]) => {
     setForm((current) => ({ ...current, [field]: value }));
@@ -362,8 +387,8 @@ export default function EventSubmissionPage() {
       if (form.quota.trim() && (!Number.isInteger(Number(form.quota)) || Number(form.quota) < 1)) {
         nextFieldErrors.quota = "Kuota peserta minimal 1.";
       }
-      if (form.price.trim() && (Number.isNaN(Number(form.price)) || Number(form.price) < 0)) {
-        nextFieldErrors.price = "Harga tiket tidak boleh negatif.";
+      if (form.price.trim() && (!Number.isInteger(Number(form.price)) || Number(form.price) < 0)) {
+        nextFieldErrors.price = "Harga tiket harus berupa bilangan bulat non-negatif.";
       }
       if (form.eventLink.trim() && !isHttpUrl(form.eventLink.trim())) {
         nextFieldErrors.eventLink = "Tautan event harus diawali http:// atau https://.";
@@ -402,7 +427,7 @@ export default function EventSubmissionPage() {
       showValidationError("Deadline pendaftaran harus sebelum tanggal pelaksanaan.");
       return;
     }
-    if (form.eventType === "event" && form.endTime <= form.time) {
+    if (form.eventType === "event" && Number(form.durationDays) <= 1 && form.endTime <= form.time) {
       nextFieldErrors.endTime = "Waktu selesai harus setelah waktu mulai.";
       nextFieldErrors.time = "Waktu mulai harus sebelum waktu selesai.";
       showValidationError("Waktu selesai harus setelah waktu mulai.");
@@ -434,15 +459,39 @@ export default function EventSubmissionPage() {
     }
     setIsSubmitting(true);
     try {
-      const imageUrl = pendingImageFile ? await uploadImage(pendingImageFile) : form.image.trim();
+      let imageUrl = form.image.trim();
+      if (pendingImageFile) {
+        imageUrl = await uploadImage(pendingImageFile);
+        setForm((prev) => ({ ...prev, image: imageUrl }));
+        setPendingImageFile(undefined);
+      }
+      const uploadedBlockUrls = new Map<string, string>();
       const descriptionBlocks = await Promise.all(
         form.descriptionBlocks
           .filter((block) => block.content.trim() || (block.type === "image" && pendingDescriptionFiles[block.id]))
           .map(async (block) => {
             const file = block.type === "image" ? pendingDescriptionFiles[block.id] : undefined;
-            return file ? { ...block, content: await uploadImage(file) } : block;
+            if (!file) return block;
+            const uploadedUrl = await uploadImage(file);
+            uploadedBlockUrls.set(block.id, uploadedUrl);
+            return { ...block, content: uploadedUrl };
           })
       );
+      if (uploadedBlockUrls.size > 0) {
+        setForm((prev) => ({
+          ...prev,
+          descriptionBlocks: prev.descriptionBlocks.map((b) =>
+            uploadedBlockUrls.has(b.id) ? { ...b, content: uploadedBlockUrls.get(b.id)! } : b
+          ),
+        }));
+        setPendingDescriptionFiles((prev) => {
+          const next = { ...prev };
+          for (const blockId of uploadedBlockUrls.keys()) {
+            delete next[blockId];
+          }
+          return next;
+        });
+      }
       const isInformation = form.eventType === "information";
       const today = new Date();
       const publicationDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);

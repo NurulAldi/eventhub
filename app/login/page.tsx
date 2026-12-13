@@ -12,12 +12,15 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [isResending, setIsResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
     setErrorMsg("");
+    setInfoMsg("");
 
     if (!email || !password) {
       setErrorMsg("Mohon isi email kampus dan kata sandi Anda.");
@@ -33,6 +36,29 @@ export default function LoginPage() {
       setErrorMsg(error instanceof Error ? error.message : "Login gagal.");
     }
   };
+
+  const handleResendVerification = async () => {
+    if (isResending || !email.trim()) return;
+    setIsResending(true);
+    setInfoMsg("");
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Email verifikasi gagal dikirim.");
+      setErrorMsg("");
+      setInfoMsg(result.message);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Email verifikasi gagal dikirim.");
+    } finally {
+      setIsResending(false);
+    }
+  };
+
+  const needsEmailVerification = errorMsg.toLowerCase().includes("belum diverifikasi");
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center py-12 px-6 bg-[#F7F4EE]">
@@ -50,8 +76,23 @@ export default function LoginPage() {
         <div className="h-px bg-[#E4DCCF]" />
 
         {errorMsg && (
-          <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-md">
-            {errorMsg}
+          <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-md flex flex-col gap-2">
+            <span>{errorMsg}</span>
+            {needsEmailVerification && (
+              <button
+                type="button"
+                disabled={isResending || !email.trim()}
+                onClick={handleResendVerification}
+                className="w-fit font-bold text-[#315E9E] hover:underline disabled:opacity-60 cursor-pointer"
+              >
+                {isResending ? "Mengirim ulang..." : "Kirim ulang email verifikasi"}
+              </button>
+            )}
+          </div>
+        )}
+        {infoMsg && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md">
+            {infoMsg}
           </div>
         )}
 

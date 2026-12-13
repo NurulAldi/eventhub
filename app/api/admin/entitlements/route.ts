@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 import { MAX_ADMIN_GRANT_DAYS } from "@/lib/monetization/config";
+import { resolveActiveExpiry } from "@/lib/monetization/entitlement-window";
 import {
   getPostingAccess,
   grantPostingAccess,
@@ -35,19 +36,77 @@ export async function GET(request: NextRequest) {
     await requireAdmin();
     const userId = request.nextUrl.searchParams.get("userId");
     if (userId === null) {
-      const { rows } = await getPool().query(
-        `SELECT u.id, u.name, u.email, MAX(pe.expires_at) AS expires_at,
-                (ARRAY_AGG(pe.source ORDER BY pe.expires_at DESC))[1] AS source
-           FROM posting_entitlements pe JOIN users u ON u.id = pe.user_id
-          WHERE pe.revoked_at IS NULL AND pe.starts_at <= CURRENT_TIMESTAMP AND pe.expires_at > CURRENT_TIMESTAMP
-          GROUP BY u.id ORDER BY MAX(pe.expires_at) ASC LIMIT 200`
+      const { rows } = await getPool().query<{
+        id: string;
+        name: string;
+        email: string;
+        source: string;
+        starts_at: Date | string;
+        expires_at: Date | string;
+      }>(
+        `SELECT u.id, u.name, u.email, pe.source, pe.starts_at, pe.expires_at
+           FROM posting_entitlements pe
+           JOIN users u ON u.id = pe.user_id
+          WHERE pe.revoked_at IS NULL
+            AND pe.expires_at > CURRENT_TIMESTAMP
+            AND EXISTS (
+              SELECT 1 FROM posting_entitlements pe2
+               WHERE pe2.user_id = pe.user_id
+                 AND pe2.revoked_at IS NULL
+                 AND pe2.starts_at <= CURRENT_TIMESTAMP
+                 AND pe2.expires_at > CURRENT_TIMESTAMP
+            )
+          ORDER BY u.id, pe.starts_at ASC, pe.expires_at ASC`
       );
-      return NextResponse.json({
-        active: rows.map((r) => ({
-          userId: r.id, name: r.name, email: r.email, source: r.source,
-          expiresAt: new Date(r.expires_at).toISOString(),
-        })),
-      });
+      const now = new Date();
+      const byUser = new Map<
+        string,
+        {
+          userId: string;
+          name: string;
+          email: string;
+          windows: { startsAt: Date; expiresAt: Date; source: string }[];
+        }
+      >();
+      for (const r of rows) {
+        let entry = byUser.get(r.id);
+        if (!entry) {
+          entry = { userId: r.id, name: r.name, email: r.email, windows: [] };
+          byUser.set(r.id, entry);
+        }
+        entry.windows.push({
+          startsAt: new Date(r.starts_at),
+          expiresAt: new Date(r.expires_at),
+          source: r.source,
+        });
+      }
+      const active = Array.from(byUser.values())
+        .map((entry) => {
+          const effectiveExpiry = resolveActiveExpiry(entry.windows, now);
+          if (!effectiveExpiry) return null;
+          const matchingWindow =
+            entry.windows.find((w) => w.expiresAt.getTime() === effectiveExpiry.getTime()) ??
+            entry.windows[entry.windows.length - 1];
+          return {
+            userId: entry.userId,
+            name: entry.name,
+            email: entry.email,
+            source: matchingWindow.source,
+            expiresAt: effectiveExpiry.toISOString(),
+            _expiryMs: effectiveExpiry.getTime(),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => a._expiryMs - b._expiryMs)
+        .slice(0, 200)
+        .map((item) => ({
+          userId: item.userId,
+          name: item.name,
+          email: item.email,
+          source: item.source,
+          expiresAt: item.expiresAt,
+        }));
+      return NextResponse.json({ active });
     }
     if (!UUID_RE.test(userId)) {
       return NextResponse.json({ error: "userId tidak valid." }, { status: 400 });

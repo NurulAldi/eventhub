@@ -1,6 +1,6 @@
 import { query, queryOne } from "@/lib/db";
 import { Event } from "@/types";
-import { DatabaseEventRow, mapRowToEvent } from "./event-service";
+import { DatabaseEventRow, mapRowToEvent, syncEventStatuses } from "./event-service";
 
 /**
  * Status event yang masih dianggap aktif/tampil. Event dengan status lain
@@ -65,12 +65,14 @@ export async function removeInactiveEventsFromWishlists(eventIds?: string[]): Pr
  */
 export async function getUserWishlistEventIds(userId: string): Promise<string[]> {
   if (!userId) return [];
+  await syncEventStatuses();
   const rows = await query<{ event_id: string }>(
     `SELECT w.event_id
      FROM user_wishlists w
      JOIN events e ON e.id = w.event_id
      WHERE w.user_id = $1
        AND e.archived_at IS NULL
+       AND e.status IN (${activeStatusList})
        AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
      ORDER BY w.created_at DESC`,
     [userId]
@@ -84,12 +86,14 @@ export async function getUserWishlistEventIds(userId: string): Promise<string[]>
  */
 export async function getUserWishlistEvents(userId: string): Promise<Event[]> {
   if (!userId) return [];
+  await syncEventStatuses();
   const sql = `
     SELECT e.*
     FROM user_wishlists w
     JOIN events e ON w.event_id = e.id
     WHERE w.user_id = $1
       AND e.archived_at IS NULL
+      AND e.status IN (${activeStatusList})
       AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
     ORDER BY w.created_at DESC;
   `;
@@ -102,12 +106,14 @@ export async function getUserWishlistEvents(userId: string): Promise<Event[]> {
  */
 export async function isEventInWishlist(userId: string, eventId: string): Promise<boolean> {
   if (!userId || !eventId) return false;
+  await syncEventStatuses();
   const row = await queryOne<{ user_id: string }>(
     `SELECT w.user_id
      FROM user_wishlists w
      JOIN events e ON e.id = w.event_id
      WHERE w.user_id = $1 AND w.event_id = $2
        AND e.archived_at IS NULL
+       AND e.status IN (${activeStatusList})
        AND (e.event_type = 'information' OR COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)`,
     [userId, eventId]
   );
@@ -123,6 +129,7 @@ export async function toggleUserWishlist(
 ): Promise<{ isInWishlist: boolean }> {
   if (!userId) throw new Error("User belum login.");
   if (!eventId) throw new Error("ID event wajib diisi.");
+  await syncEventStatuses();
 
   // Pastikan event ada di database
   const event = await queryOne<{
@@ -180,6 +187,7 @@ export async function toggleUserWishlist(
  */
 export async function addToUserWishlist(userId: string, eventId: string): Promise<boolean> {
   if (!userId || !eventId) return false;
+  await syncEventStatuses();
   const res = await query(
     `INSERT INTO user_wishlists (user_id, event_id)
      SELECT $1, id

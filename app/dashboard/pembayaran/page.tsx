@@ -87,7 +87,7 @@ export default function PembayaranPage() {
   }, [isAuthLoading, user, router]);
 
   useEffect(() => {
-    if (isAuthLoading || user?.role !== "admin") return;
+    if (tab !== "order" || isAuthLoading || user?.role !== "admin") return;
     const controller = new AbortController();
     const timerId = window.setTimeout(() => {
       const params = new URLSearchParams({ summary: "1" });
@@ -112,16 +112,28 @@ export default function PembayaranPage() {
       window.clearTimeout(timerId);
       controller.abort();
     };
-  }, [status, reviewOnly, q, tick, isAuthLoading, user?.role]);
+  }, [tab, status, reviewOnly, q, tick, isAuthLoading, user?.role]);
 
   useEffect(() => {
     if (tab !== "akses" || isAuthLoading || user?.role !== "admin") return;
-    api<{ active: ActiveAccess[] }>("/api/admin/entitlements")
-      .then((d) => setActive(d.active))
-      .catch((e) => setMsg(e.message));
-    api<AdminUserLite[]>("/api/admin/users")
-      .then(setUsers)
-      .catch((e) => setMsg(e instanceof Error ? e.message : "Gagal memuat daftar pengguna."));
+    const controller = new AbortController();
+    api<{ active: ActiveAccess[] }>("/api/admin/entitlements", { signal: controller.signal })
+      .then((d) => {
+        if (!controller.signal.aborted) setActive(d.active);
+      })
+      .catch((e) => {
+        if (e instanceof Error && e.name === "AbortError") return;
+        setMsg(e instanceof Error ? e.message : "Gagal memuat akses posting.");
+      });
+    api<AdminUserLite[]>("/api/admin/users", { signal: controller.signal })
+      .then((d) => {
+        if (!controller.signal.aborted) setUsers(d);
+      })
+      .catch((e) => {
+        if (e instanceof Error && e.name === "AbortError") return;
+        setMsg(e instanceof Error ? e.message : "Gagal memuat daftar pengguna.");
+      });
+    return () => controller.abort();
   }, [tab, tick, isAuthLoading, user?.role]);
 
   const open = (id: string) => {
@@ -141,8 +153,22 @@ export default function PembayaranPage() {
     setBusy(true);
     setMsg("");
     try {
-      const res = await post(`/api/admin/orders/${orderId}`, body);
-      setMsg(`Berhasil: ${JSON.stringify(res)}`);
+      const res = (await post(`/api/admin/orders/${orderId}`, body)) as Record<string, unknown>;
+      if (res.outcome === "failed") {
+        const reasonText =
+          typeof res.providerMessage === "string" && res.providerMessage ? ` (${res.providerMessage})` : "";
+        setMsg(`Refund ditolak Midtrans${reasonText}.`);
+      } else if (res.outcome === "unknown") {
+        setMsg(
+          "Status refund di Midtrans belum pasti (timeout/error). Periksa status di Midtrans sebelum mencoba ulang."
+        );
+      } else if (res.result === "amount_mismatch") {
+        setMsg(
+          "Peringatan: Nominal pembayaran di Midtrans tidak sesuai dengan order (amount_mismatch). Order ditandai untuk review."
+        );
+      } else {
+        setMsg(`Berhasil: ${JSON.stringify(res)}`);
+      }
       reload();
       await open(orderId);
     } catch (e) {

@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
       `SELECT id, name, email, university, avatar_url AS "avatarUrl", role, password_hash,
               is_active AS "isActive", email_verified AS "emailVerified"
        FROM users
-       WHERE email = $1`,
+       WHERE LOWER(email) = LOWER($1)`,
       [email]
     );
 

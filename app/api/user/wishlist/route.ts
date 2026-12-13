@@ -49,6 +49,9 @@ export async function POST(request: NextRequest) {
     if (action === "add") {
       await addToUserWishlist(user.id, eventId);
       isInWishlist = await isEventInWishlist(user.id, eventId);
+      if (!isInWishlist) {
+        throw new Error("Event ini tidak aktif atau tidak ditemukan sehingga tidak dapat disimpan ke wishlist.");
+      }
     } else if (action === "remove") {
       await removeFromUserWishlist(user.id, eventId);
       isInWishlist = false;
