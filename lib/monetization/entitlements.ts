@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
-import { getPool, queryOne } from "@/lib/db";
-import { computeGrantWindow } from "@/lib/monetization/entitlement-window";
+import { getPool, query } from "@/lib/db";
+import { computeGrantWindow, computeRecoveryWindow, resolveActiveExpiry } from "@/lib/monetization/entitlement-window";
 
 export type EntitlementSource = "purchase" | "admin_grant" | "legacy_rollout";
 
@@ -9,22 +9,159 @@ export interface PostingAccessStatus {
   expiresAt: string | null;
 }
 
+async function queryActiveExpiry(userId: string, at: Date, client?: PoolClient): Promise<Date | null> {
+  const sql = `SELECT starts_at, expires_at
+                 FROM posting_entitlements
+                WHERE user_id = $1
+                  AND revoked_at IS NULL
+                  AND expires_at > $2`;
+  const rows = client
+    ? (await client.query<{ starts_at: Date | string; expires_at: Date | string }>(sql, [userId, at])).rows
+    : await query<{ starts_at: Date | string; expires_at: Date | string }>(sql, [userId, at]);
+
+  return resolveActiveExpiry(
+    rows.map((r) => ({ startsAt: new Date(r.starts_at), expiresAt: new Date(r.expires_at) })),
+    at
+  );
+}
+
 /**
  * Status akses posting efektif. Server adalah sumber kebenaran; akses yang
  * kedaluwarsa atau dicabut langsung tidak berlaku (tanpa masa tenggang).
  */
 export async function getPostingAccess(userId: string): Promise<PostingAccessStatus> {
-  const row = await queryOne<{ expires_at: Date | string | null }>(
-    `SELECT MAX(expires_at) AS expires_at
-       FROM posting_entitlements
-      WHERE user_id = $1
-        AND revoked_at IS NULL
-        AND starts_at <= CURRENT_TIMESTAMP
-        AND expires_at > CURRENT_TIMESTAMP`,
+  const now = new Date();
+  let expiresAt = await queryActiveExpiry(userId, now);
+  if (!expiresAt) {
+    await recoverPaidPostingAccess(userId);
+    expiresAt = await queryActiveExpiry(userId, new Date());
+  }
+  if (!expiresAt) return { active: false, expiresAt: null };
+  return { active: true, expiresAt: expiresAt.toISOString() };
+}
+
+interface PaidPostingOrder {
+  id: string;
+  user_id: string;
+  status: string;
+  product_snapshot: {
+    kind?: unknown;
+    sku?: unknown;
+    durationDays?: unknown;
+  };
+  paid_at: Date | string | null;
+  expires_at: Date | string;
+}
+
+/**
+ * Pulihkan manfaat order paid yang masih berada dalam jendela aksesnya. Status
+ * paid hanya ditulis setelah verifikasi provider; transaksi ini mengisi ulang
+ * fulfillment dan entitlement secara atomik serta idempoten.
+ */
+async function recoverPaidPostingAccess(userId: string): Promise<void> {
+  const candidates = await getPool().query<{ id: string }>(
+    `SELECT o.id
+       FROM orders o
+      WHERE o.user_id = $1
+        AND o.status = 'paid'
+        AND o.paid_at IS NOT NULL
+        AND o.paid_at <= o.expires_at
+        AND o.product_snapshot->>'kind' = 'posting_access'
+        AND NOT EXISTS (
+          SELECT 1 FROM posting_entitlements pe WHERE pe.order_id = o.id
+        )
+      ORDER BY o.paid_at ASC`,
     [userId]
   );
-  if (!row?.expires_at) return { active: false, expiresAt: null };
-  return { active: true, expiresAt: new Date(row.expires_at).toISOString() };
+
+  for (const candidate of candidates.rows) {
+    const client = await getPool().connect();
+    try {
+      await client.query("BEGIN");
+      const order = (
+        await client.query<PaidPostingOrder>(
+          `SELECT id, user_id, status, product_snapshot, paid_at, expires_at
+             FROM orders
+            WHERE id = $1 AND user_id = $2
+            FOR UPDATE`,
+          [candidate.id, userId]
+        )
+      ).rows[0];
+      if (
+        !order ||
+        order.status !== "paid" ||
+        !order.paid_at ||
+        new Date(order.paid_at).getTime() > new Date(order.expires_at).getTime() ||
+        order.product_snapshot.kind !== "posting_access"
+      ) {
+        await client.query("COMMIT");
+        continue;
+      }
+
+      const existing = await client.query<{ id: string }>(
+        "SELECT id FROM posting_entitlements WHERE order_id = $1",
+        [order.id]
+      );
+      if (existing.rows[0]) {
+        await client.query(
+          `INSERT INTO order_fulfillments (order_id, benefit_type, reference_id)
+           VALUES ($1, 'posting_access', $2)
+           ON CONFLICT (order_id, benefit_type) DO UPDATE
+             SET reference_id = EXCLUDED.reference_id`,
+          [order.id, existing.rows[0].id]
+        );
+        await client.query("COMMIT");
+        continue;
+      }
+
+      const durationDays = order.product_snapshot.durationDays;
+      if (typeof durationDays !== "number" || !Number.isInteger(durationDays) || durationDays <= 0) {
+        throw new Error(`Durasi akses pada order ${order.id} tidak valid.`);
+      }
+      const paidAt = new Date(order.paid_at);
+      const currentExpiresAt = await queryActiveExpiry(userId, paidAt, client);
+      const window = computeRecoveryWindow(
+        paidAt,
+        durationDays,
+        currentExpiresAt,
+        new Date()
+      );
+      if (!window) {
+        await client.query("COMMIT");
+        continue;
+      }
+
+      // Pemulihan dapat menjumpai klaim fulfillment lama tanpa entitlement.
+      await client.query(
+        "DELETE FROM order_fulfillments WHERE order_id = $1 AND benefit_type = 'posting_access'",
+        [order.id]
+      );
+      const grant = await grantPostingAccess(
+        {
+          userId,
+          days: durationDays,
+          source: "purchase",
+          orderId: order.id,
+          note: `Pemulihan pembelian ${String(order.product_snapshot.sku ?? "posting_access")}`,
+          effectiveAt: window.startsAt,
+        },
+        client
+      );
+      await client.query(
+        `INSERT INTO order_fulfillments (order_id, benefit_type, reference_id)
+         VALUES ($1, 'posting_access', $2)
+         ON CONFLICT (order_id, benefit_type) DO UPDATE
+           SET reference_id = EXCLUDED.reference_id`,
+        [order.id, grant.entitlementId]
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
 }
 
 export async function hasActivePostingAccess(userId: string): Promise<boolean> {
@@ -38,6 +175,7 @@ interface GrantInput {
   actorId?: string | null;
   orderId?: string | null;
   note?: string | null;
+  effectiveAt?: Date;
 }
 
 /**
@@ -60,16 +198,12 @@ export async function grantPostingAccess(
     );
     if (!lock.rowCount) throw new Error("ENTITLEMENT_USER_NOT_FOUND");
 
-    const current = await client.query<{ expires_at: Date | null }>(
-      `SELECT MAX(expires_at) AS expires_at
-         FROM posting_entitlements
-        WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP`,
-      [input.userId]
-    );
+    const effectiveAt = input.effectiveAt ?? new Date();
+    const currentExpiresAt = await queryActiveExpiry(input.userId, effectiveAt, client);
     const window = computeGrantWindow(
-      new Date(),
+      effectiveAt,
       input.days,
-      current.rows[0]?.expires_at ? new Date(current.rows[0].expires_at) : null
+      currentExpiresAt
     );
 
     const inserted = await client.query<{ id: string }>(

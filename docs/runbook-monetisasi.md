@@ -61,8 +61,22 @@ Status outbox `payment_email_outbox`: `retry` (akan dicoba ulang oleh cron), `de
 
 - Tab **Akses Posting**: beri (1–366 hari, tercatat sumber `admin_grant`) atau cabut akses.
 - Akses kedaluwarsa langsung menghentikan hak mengajukan event; tidak ada masa tenggang.
+- Saat akses diperiksa, sistem memulihkan entitlement yang hilang dari order `paid` terverifikasi selama jendela akses pembeliannya masih berlaku. Order yang sudah kedaluwarsa, `paid_late`, atau direfund tidak mengaktifkan akses ulang.
 - Akun lama memperoleh grant `legacy_rollout` 30 hari sekali saja pada cutover.
 
 ## Sebelum go-live (ringkas)
 
 Backup + restore teruji · migrasi 006–010 di staging · uji sandbox end-to-end · `SUPPORT_EMAIL` terisi · key produksi Midtrans & Notification URL · `CRON_SECRET` Production · grant legacy `--apply` · terakhir `MONETIZATION_ENABLED=true`.
+
+### Checkout sandbox mengembalikan 401
+
+- Pastikan `MIDTRANS_IS_PRODUCTION=false` dan `MIDTRANS_SERVER_KEY` adalah **Server Key Sandbox** dari dashboard sandbox (berawalan `SB-Mid-server-`), bukan Client Key atau Production Server Key.
+- Untuk transaksi produksi, gunakan Production Server Key (berawalan `Mid-server-`) dan set `MIDTRANS_IS_PRODUCTION=true`.
+- Setelah mengubah `.env.local`, restart server Next.js agar nilai environment terbaru dimuat.
+- `MIDTRANS_SIGNATURE_SECRET_KEY` terpisah dari Server Key dan hanya dipakai untuk memverifikasi notifikasi webhook. Ambil nilainya dari bagian **Signature Secret Key** di dashboard Midtrans; jangan gunakan key ini untuk otorisasi Snap API.
+
+### Status API sandbox mengembalikan 403
+
+- Periksa permission untuk Server Key Sandbox yang dipakai aplikasi melalui **Settings → Access Keys** di dashboard sandbox.
+- Beri permission **Read** pada produk **Core API** agar key dapat membaca status transaksi. Pertahankan permission minimum yang dibutuhkan; jangan gunakan key Production untuk mengatasi 403 sandbox.
+- Setelah mengganti Server Key atau mengubah environment variable, restart server Next.js.

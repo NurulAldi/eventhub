@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeGrantWindow } from "../lib/monetization/entitlement-window";
+import { computeGrantWindow, computeRecoveryWindow, resolveActiveExpiry } from "../lib/monetization/entitlement-window";
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date("2026-12-12T00:00:00Z");
@@ -33,4 +33,30 @@ test("durasi tidak valid ditolak", () => {
   assert.throws(() => computeGrantWindow(now, 0));
   assert.throws(() => computeGrantWindow(now, -1));
   assert.throws(() => computeGrantWindow(now, 1.5));
+});
+
+test("pemulihan akses paid mempertahankan waktu bayar dan tidak mengaktifkan ulang order kedaluwarsa", () => {
+  const paidAt = new Date(now.getTime() - 10 * DAY);
+  const current = new Date(now.getTime() + 5 * DAY);
+
+  assert.deepEqual(computeRecoveryWindow(paidAt, 30, null, now), {
+    startsAt: paidAt,
+    expiresAt: new Date(paidAt.getTime() + 30 * DAY),
+  });
+  assert.deepEqual(computeRecoveryWindow(paidAt, 30, current, now), {
+    startsAt: current,
+    expiresAt: new Date(current.getTime() + 30 * DAY),
+  });
+  assert.equal(computeRecoveryWindow(new Date(now.getTime() - 31 * DAY), 30, null, now), null);
+});
+
+test("resolveActiveExpiry mengabaikan grant masa depan yang terputus dan menyambung rantai aktif", () => {
+  const futureOnly = [{ startsAt: new Date(now.getTime() + 10 * DAY), expiresAt: new Date(now.getTime() + 40 * DAY) }];
+  assert.equal(resolveActiveExpiry(futureOnly, now), null);
+
+  const chained = [
+    { startsAt: new Date(now.getTime() - DAY), expiresAt: new Date(now.getTime() + 30 * DAY) },
+    { startsAt: new Date(now.getTime() + 30 * DAY), expiresAt: new Date(now.getTime() + 60 * DAY) },
+  ];
+  assert.equal(resolveActiveExpiry(chained, now)?.getTime(), now.getTime() + 60 * DAY);
 });

@@ -95,6 +95,7 @@ export function getPool(): Pool {
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000,
+    query_timeout: 15000,
     ssl: isCloudOrSsl
       ? {
           rejectUnauthorized: sslRejectUnauthorized,

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
 import { CheckoutError, createCheckoutOrder } from "@/lib/monetization/orders";
-import { isMidtransConfigured } from "@/lib/payments/midtrans";
+import {
+  isMidtransConfigured,
+  MidtransConfigError,
+  validateMidtransConfiguration,
+} from "@/lib/payments/midtrans";
 import { checkRateLimit, createRateLimitErrorResponse } from "@/lib/rate-limit";
 
 /** POST /api/checkout { sku, eventId? } — nominal selalu dari database, bukan dari browser. */
@@ -16,6 +20,14 @@ export async function POST(request: NextRequest) {
     }
     if (!isMidtransConfigured()) {
       return NextResponse.json({ error: "Pembayaran belum dikonfigurasi." }, { status: 503 });
+    }
+    try {
+      validateMidtransConfiguration();
+    } catch (error) {
+      if (error instanceof MidtransConfigError) {
+        return NextResponse.json({ error: error.message }, { status: 503 });
+      }
+      throw error;
     }
 
     const limit = await checkRateLimit(`checkout:${user.id}`, 10, 60_000);

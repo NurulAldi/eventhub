@@ -50,11 +50,9 @@ export default function LanggananPage() {
   const [busySku, setBusySku] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [accessInfo, setAccessInfo] = useState(user?.postingAccess);
+  const effectiveAccessInfo = accessInfo ?? user?.postingAccess;
 
   const refresh = useCallback(async (sync = false) => {
-    const me = await fetch("/api/auth/me", { cache: "no-store" }).then((r) => r.json());
-    setAccessInfo(me.user?.postingAccess);
-
     const stored = sessionStorage.getItem("eventhub_last_order");
     if (sync && stored) {
       const res = await fetch(`/api/orders/${stored}?sync=1`, { cache: "no-store" });
@@ -118,9 +116,9 @@ export default function LanggananPage() {
       </header>
 
       <section className="rounded-xl border border-[#E4DCCF] bg-[#FFFCF6] p-5 text-sm">
-        {accessInfo?.active ? (
+        {effectiveAccessInfo?.active ? (
           <p>
-            Akses aktif sampai <strong>{formatDate(accessInfo.expiresAt as string)}</strong>. Membeli lagi akan
+            Akses aktif sampai <strong>{formatDate(effectiveAccessInfo.expiresAt as string)}</strong>. Membeli lagi akan
             menambah masa aktif dari tanggal tersebut.
           </p>
         ) : (

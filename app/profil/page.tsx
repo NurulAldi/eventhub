@@ -17,6 +17,11 @@ import { RegisteredEvent, Event } from "@/types";
 import { getWishlistIds, subscribeToWishlist, toggleWishlist, writeWishlistIds } from "@/lib/wishlist";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
 import {
+  effectiveArchiveExpiresAt,
+  effectiveListingExpiresAt,
+  getExtensionEligibility,
+} from "@/lib/monetization/listing";
+import {
   getRegisteredTickets,
   removeRegisteredTickets,
   saveRegisteredTickets,
@@ -35,9 +40,14 @@ export default function ProfilePage() {
   const [activeTab, setActiveTab] = useState<"registered" | "saved">("saved");
   const [selectedTicket, setSelectedTicket] = useState<RegisteredEvent | null>(null);
   const [savedEvents, setSavedEvents] = useState<Event[]>([]);
-  const [submittedEvent, setSubmittedEvent] = useState<Event | null>(null);
   const [submittedEvents, setSubmittedEvents] = useState<Event[]>([]);
   const [showAllSubmissions, setShowAllSubmissions] = useState(false);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNowMs(Date.now()), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [registeredEventStatuses, setRegisteredEventStatuses] = useState<Record<string, Event["status"]>>({});
 
   // Notification Preferences State (Persistensi PostgreSQL)
@@ -138,7 +148,6 @@ export default function ProfilePage() {
         const submissions = await apiGetUserSubmissions();
         if (isMounted) {
           setSubmittedEvents(submissions);
-          setSubmittedEvent(submissions[0] || null);
           saveSubmittedEvents(userId, submissions);
         }
       } catch (error) {
@@ -146,7 +155,6 @@ export default function ProfilePage() {
         if (isMounted) {
           const cachedSubmissions = getSubmittedEvents(userId);
           setSubmittedEvents(cachedSubmissions);
-          setSubmittedEvent(cachedSubmissions[0] || null);
         }
       }
     })();
@@ -323,12 +331,22 @@ export default function ProfilePage() {
     }
   };
 
-  const submissionStatus = submittedEvent?.status || "pending_review";
+  const APPROVED_SUBMISSION_STATUSES = new Set(["active", "published", "approved", "completed", "cancelled"]);
+  const approvedSubmissions = submittedEvents.filter((item) =>
+    APPROVED_SUBMISSION_STATUSES.has(item.status || "")
+  );
+  const pendingSubmissions = submittedEvents.filter(
+    (item) => !APPROVED_SUBMISSION_STATUSES.has(item.status || "")
+  );
+  const latestPendingSubmission = pendingSubmissions[0] || null;
+  const submissionStatus = latestPendingSubmission?.status || "pending_review";
   const submissionStatusLabels: Record<string, string> = {
     pending_review: "Menunggu Review",
     needs_revision: "Perlu Perbaikan",
     rejected: "Ditolak",
     active: "Aktif",
+    published: "Aktif",
+    approved: "Disetujui",
     completed: "Selesai",
     cancelled: "Dibatalkan",
   };
@@ -337,10 +355,11 @@ export default function ProfilePage() {
     needs_revision: "bg-orange-100 text-orange-800",
     rejected: "bg-red-100 text-red-800",
     active: "bg-emerald-100 text-emerald-800",
+    published: "bg-emerald-100 text-emerald-800",
+    approved: "bg-emerald-100 text-emerald-800",
     completed: "bg-[#EAE2D4] text-[#29374A]",
     cancelled: "bg-rose-100 text-rose-800",
   };
-  const isSubmissionPublic = ["active", "completed", "cancelled"].includes(submissionStatus);
 
   const openEditModal = () => {
     if (!authUser) return;
@@ -523,17 +542,17 @@ export default function ProfilePage() {
         </div>
       </div>
 
-      {/* Main 2-Column Content Layout */}
-      {submittedEvent && (
+      {/* Pengajuan Belum Disetujui / Menunggu Review */}
+      {latestPendingSubmission && (
         <section className="card-coral border rounded-xl p-6 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#92959C]">Pengajuan Event Terakhir</span>
-              <h2 className="mt-1 text-base font-bold card-heading-coral">{submittedEvent.title}</h2>
+              <h2 className="mt-1 text-base font-bold card-heading-coral">{latestPendingSubmission.title}</h2>
               <p className="mt-1 text-xs text-[#6F7580]">
-                {isSubmissionPublic
-                  ? "Status event telah diperbarui oleh admin."
-                  : "Event belum tampil di katalog sebelum disetujui admin."}
+                {submissionStatus === "rejected"
+                  ? "Pengajuan ini ditolak oleh admin."
+                  : "Event/informasi belum tampil di katalog sebelum disetujui admin."}
               </p>
             </div>
             <span className={`w-fit px-3 py-1 rounded-full text-xs font-bold ${submissionStatusColors[submissionStatus] || "bg-[#F0E9DC] text-[#29374A]"}`}>
@@ -541,59 +560,34 @@ export default function ProfilePage() {
             </span>
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
-            {["active", "rejected", "completed", "cancelled"].includes(submissionStatus) && (
+            {submissionStatus === "rejected" && (
               <Link
-                href={`/event/${encodeURIComponent(submittedEvent.id)}`}
+                href={`/event/${encodeURIComponent(latestPendingSubmission.id)}`}
                 className="inline-flex w-fit px-4 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md hover:bg-[#244777] transition"
               >
-                Lihat Detail Event
-              </Link>
-            )}
-          {submissionStatus === "active" && (
-              <Link
-                href={`/pengajuan-event?edit=${encodeURIComponent(submittedEvent.id)}`}
-                className="inline-flex w-fit px-4 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md hover:bg-[#244777] transition"
-              >
-                Edit Event
-              </Link>
-          )}
-            {submissionStatus === "active" && (
-              <Link
-                href={`/promosi/${encodeURIComponent(submittedEvent.id)}`}
-                className="inline-flex w-fit px-4 py-2 border border-[#315E9E] text-[#315E9E] text-xs font-bold rounded-md hover:bg-[#EEF3FA] transition"
-              >
-                Promosikan Event
-              </Link>
-            )}
-            {submissionStatus === "completed" && !submittedEvent.archivedAt && (
-              <Link
-                href={`/perpanjang/${encodeURIComponent(submittedEvent.id)}`}
-                className="inline-flex w-fit px-4 py-2 border border-[#315E9E] text-[#315E9E] text-xs font-bold rounded-md hover:bg-[#EEF3FA] transition"
-              >
-                Perpanjang Masa Tampil
+                Lihat Detail Pengajuan
               </Link>
             )}
             {["needs_revision", "pending_review"].includes(submissionStatus) && (
               <Link
-                href={`/pengajuan-event?edit=${encodeURIComponent(submittedEvent.id)}`}
+                href={`/pengajuan-event?edit=${encodeURIComponent(latestPendingSubmission.id)}`}
                 className="inline-flex w-fit px-4 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md hover:bg-[#244777] transition"
               >
                 {submissionStatus === "needs_revision" ? "Edit Pengajuan Event" : "Ubah Pengajuan Event"}
               </Link>
             )}
           </div>
-          {submittedEvents.length > 1 && (
+          {pendingSubmissions.length > 1 && (
             <button
               type="button"
               onClick={() => setShowAllSubmissions((current) => !current)}
               className="mt-4 text-xs font-bold text-[#29374A] underline"
             >
-              {showAllSubmissions ? "Sembunyikan Pengajuan Lain" : `Tampilkan Semua Pengajuan (${submittedEvents.length})`}
+              {showAllSubmissions ? "Sembunyikan Pengajuan Lain" : `Tampilkan Semua Pengajuan (${pendingSubmissions.length})`}
             </button>
           )}
-          {showAllSubmissions && submittedEvents.slice(1).map((submission) => {
+          {showAllSubmissions && pendingSubmissions.slice(1).map((submission) => {
             const status = submission.status || "pending_review";
-            const isPublic = ["active", "completed", "cancelled"].includes(status);
             return (
               <div key={submission.id} className="mt-4 border-t border-[#E4DCCF] pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -603,13 +597,171 @@ export default function ProfilePage() {
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {isPublic && <Link href={`/event/${encodeURIComponent(submission.id)}`} className="px-3 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md">Lihat Detail Event</Link>}
-                  {status === "active" && <Link href={`/pengajuan-event?edit=${encodeURIComponent(submission.id)}`} className="px-3 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md">Edit Event</Link>}
-                  {!isPublic && status !== "rejected" && <Link href={`/pengajuan-event?edit=${encodeURIComponent(submission.id)}`} className="px-3 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md">Edit Pengajuan</Link>}
+                  {status === "rejected" ? (
+                    <Link href={`/event/${encodeURIComponent(submission.id)}`} className="px-3 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md">Lihat Detail</Link>
+                  ) : (
+                    <Link href={`/pengajuan-event?edit=${encodeURIComponent(submission.id)}`} className="px-3 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md">Edit Pengajuan</Link>
+                  )}
                 </div>
               </div>
             );
           })}
+        </section>
+      )}
+
+      {/* Status Event & Informasi yang Sudah Diterima Admin */}
+      {approvedSubmissions.length > 0 && (
+        <section className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl p-6 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#92959C]">Disetujui Admin</span>
+              <h2 className="mt-0.5 text-base font-bold text-[#29374A]">
+                Status Event &amp; Informasi Anda ({approvedSubmissions.length})
+              </h2>
+            </div>
+            <Link
+              href="/pengajuan-event"
+              className="inline-flex w-fit px-3.5 py-2 bg-[#315E9E] text-white text-xs font-bold rounded-md hover:bg-[#244777] transition"
+            >
+              + Ajukan Baru
+            </Link>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-[#E4DCCF] text-[11px] uppercase tracking-wider text-[#6F7580] bg-[#F7F4EE]">
+                  <th className="py-3 px-3 font-bold">Judul &amp; Kategori</th>
+                  <th className="py-3 px-3 font-bold">Tipe</th>
+                  <th className="py-3 px-3 font-bold">Status</th>
+                  <th className="py-3 px-3 font-bold">Jadwal</th>
+                  <th className="py-3 px-3 font-bold">Pendaftar</th>
+                  <th className="py-3 px-3 font-bold">Batas Tayang</th>
+                  <th className="py-3 px-3 font-bold text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4DCCF]">
+                {approvedSubmissions.map((item) => {
+                  const status = item.status || "active";
+                  const isInfo = item.eventType === "information";
+                  const listingState = {
+                    eventType: item.eventType,
+                    status,
+                    eventEndsAt: item.eventEndsAt ? new Date(item.eventEndsAt) : null,
+                    listingExpiresAt: item.listingExpiresAt ? new Date(item.listingExpiresAt) : null,
+                    archiveExpiresAt: item.archiveExpiresAt ? new Date(item.archiveExpiresAt) : null,
+                    archivedAt: item.archivedAt ? new Date(item.archivedAt) : null,
+                  };
+                  const listingUntil = effectiveListingExpiresAt(listingState);
+                  const archiveAt = effectiveArchiveExpiresAt(listingState);
+                  const extensionCheck = nowMs !== null ? getExtensionEligibility(listingState, new Date(nowMs)) : null;
+                  const needsExtension =
+                    Boolean(extensionCheck?.eligible) ||
+                    (!isInfo && status === "completed" && !item.archivedAt);
+                  const isListingExpired =
+                    nowMs !== null && !!listingUntil && listingUntil.getTime() <= nowMs && !item.archivedAt;
+
+                  return (
+                    <tr key={item.id} className="hover:bg-[#F7F4EE]/60 transition-colors">
+                      <td className="py-3 px-3 align-top">
+                        <Link
+                          href={`/event/${encodeURIComponent(item.id)}`}
+                          className="font-bold text-[#29374A] hover:text-[#315E9E] hover:underline block"
+                        >
+                          {item.title}
+                        </Link>
+                        <span className="text-[11px] text-[#6F7580]">
+                          {item.category} · {item.location}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 align-top whitespace-nowrap">
+                        <span className="inline-block px-2 py-0.5 rounded bg-[#F0E9DC] text-[#29374A] text-[11px] font-semibold">
+                          {isInfo ? "Informasi" : "Event"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 align-top whitespace-nowrap">
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${submissionStatusColors[status] || "bg-[#F0E9DC] text-[#29374A]"}`}>
+                          {submissionStatusLabels[status] || status}
+                        </span>
+                        {item.archivedAt && (
+                          <span className="mt-1 block text-[11px] font-semibold text-[#6F7580]">
+                            Diarsipkan
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 align-top whitespace-nowrap text-xs text-[#29374A]">
+                        <span>{item.date}</span>
+                        {item.time && <span className="block text-[11px] text-[#6F7580]">{item.time}</span>}
+                      </td>
+                      <td className="py-3 px-3 align-top whitespace-nowrap text-xs text-[#29374A]">
+                        {isInfo ? (
+                          <span className="text-[#6F7580]">-</span>
+                        ) : (
+                          <span>
+                            {item.registeredCount ?? 0} / {item.quota ?? "-"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 align-top text-xs">
+                        {item.archivedAt ? (
+                          <span className="text-[#6F7580]">Sudah diarsipkan</span>
+                        ) : listingUntil ? (
+                          <div>
+                            <span className={isListingExpired ? "font-semibold text-amber-800" : "text-[#29374A]"}>
+                              {listingUntil.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" })}
+                            </span>
+                            {needsExtension && (
+                              <span className="block text-[11px] font-semibold text-amber-700">
+                                {isListingExpired ? "Perlu diperpanjang" : "Dapat diperpanjang"}
+                                {archiveAt ? ` · Arsip ${archiveAt.toLocaleDateString("id-ID", { day: "numeric", month: "short" })}` : ""}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[#6F7580]">
+                            {status === "active" || status === "published" ? "Aktif tayang" : "-"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <Link
+                            href={`/event/${encodeURIComponent(item.id)}`}
+                            className="px-2.5 py-1.5 bg-[#315E9E] text-white text-[11px] font-bold rounded-md hover:bg-[#244777] transition"
+                          >
+                            Detail
+                          </Link>
+                          {(status === "active" || status === "published") && (
+                            <>
+                              <Link
+                                href={`/pengajuan-event?edit=${encodeURIComponent(item.id)}`}
+                                className="px-2.5 py-1.5 border border-[#E4DCCF] bg-white text-[#29374A] text-[11px] font-bold rounded-md hover:bg-[#F0E9DC] transition"
+                              >
+                                Edit
+                              </Link>
+                              <Link
+                                href={`/promosi/${encodeURIComponent(item.id)}`}
+                                className="px-2.5 py-1.5 border border-[#315E9E] text-[#315E9E] text-[11px] font-bold rounded-md hover:bg-[#EEF3FA] transition"
+                              >
+                                Promosi
+                              </Link>
+                            </>
+                          )}
+                          {needsExtension && (
+                            <Link
+                              href={`/perpanjang/${encodeURIComponent(item.id)}`}
+                              className="px-2.5 py-1.5 bg-amber-600 text-white text-[11px] font-bold rounded-md hover:bg-amber-700 transition"
+                            >
+                              Perpanjang
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 

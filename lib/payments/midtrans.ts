@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 /**
  * Klien Midtrans minimal (Snap + Status API) tanpa SDK.
- * Server Key hanya dibaca di server dan tidak pernah dikirim ke browser.
+ * Credential Midtrans hanya dibaca di server dan tidak pernah dikirim ke browser.
  */
 
 export class MidtransConfigError extends Error {}
@@ -21,11 +21,25 @@ function isProduction(): boolean {
 function getServerKey(): string {
   const key = process.env.MIDTRANS_SERVER_KEY;
   if (!key) throw new MidtransConfigError("MIDTRANS_SERVER_KEY belum dikonfigurasi.");
+  const expectedPrefix = isProduction() ? "Mid-server-" : "SB-Mid-server-";
+  if (!key.startsWith(expectedPrefix)) {
+    const expectedEnvironment = isProduction() ? "Production" : "Sandbox";
+    throw new MidtransConfigError(
+      `MIDTRANS_SERVER_KEY bukan Server Key ${expectedEnvironment}. Periksa key dari dashboard Midtrans dan MIDTRANS_IS_PRODUCTION.`
+    );
+  }
   return key;
 }
 
 export function isMidtransConfigured(): boolean {
   return Boolean(process.env.MIDTRANS_SERVER_KEY);
+}
+
+export function validateMidtransConfiguration(): void {
+  getServerKey();
+  if (!process.env.MIDTRANS_SIGNATURE_SECRET_KEY) {
+    throw new MidtransConfigError("MIDTRANS_SIGNATURE_SECRET_KEY belum dikonfigurasi.");
+  }
 }
 
 function authHeader(): string {
@@ -37,36 +51,25 @@ const SNAP_BASE = () =>
 const API_BASE = () =>
   isProduction() ? "https://api.midtrans.com" : "https://api.sandbox.midtrans.com";
 
-/** Signature notifikasi: SHA512(order_id + status_code + gross_amount + ServerKey). */
+/** Signature notifikasi: SHA512(order_id + status_code + gross_amount + Signature Secret Key). */
 export function computeNotificationSignature(
   orderId: string,
   statusCode: string,
   grossAmount: string,
-  serverKey: string
+  signatureSecretKey: string
 ): string {
-  return createHash("sha512").update(`${orderId}${statusCode}${grossAmount}${serverKey}`).digest("hex");
+  return createHash("sha512")
+    .update(`${orderId}${statusCode}${grossAmount}${signatureSecretKey}`)
+    .digest("hex");
 }
 
 export function verifyNotificationSignature(
   payload: { order_id?: unknown; status_code?: unknown; gross_amount?: unknown; signature_key?: unknown },
-  serverKey: string | undefined = process.env.MIDTRANS_SERVER_KEY
+  signatureSecretKey: string | undefined = process.env.MIDTRANS_SIGNATURE_SECRET_KEY
 ): boolean {
   const { order_id, status_code, gross_amount, signature_key } = payload;
-  const fieldTypes = {
-    order_id: typeof order_id,
-    status_code: typeof status_code,
-    gross_amount: typeof gross_amount,
-    signature_key: typeof signature_key,
-  };
-  if (!serverKey) {
-    console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
-      hasServerKey: false,
-      isSandboxServerKey: false,
-      fieldTypes,
-      received: signature_key,
-      expected: null,
-    });
-    throw new MidtransConfigError("MIDTRANS_SERVER_KEY belum dikonfigurasi.");
+  if (!signatureSecretKey) {
+    throw new MidtransConfigError("MIDTRANS_SIGNATURE_SECRET_KEY belum dikonfigurasi.");
   }
 
   if (
@@ -75,25 +78,10 @@ export function verifyNotificationSignature(
     typeof gross_amount !== "string" ||
     typeof signature_key !== "string"
   ) {
-    console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
-      hasServerKey: Boolean(serverKey),
-      isSandboxServerKey: serverKey.startsWith("SB-Mid-server-"),
-      fieldTypes,
-      received: signature_key,
-      expected: null,
-    });
     return false;
   }
 
-  const expectedSignature = computeNotificationSignature(order_id, status_code, gross_amount, serverKey);
-  console.log("[MIDTRANS_WEBHOOK_SIGNATURE_DEBUG]", {
-    hasServerKey: Boolean(serverKey),
-    isSandboxServerKey: serverKey.startsWith("SB-Mid-server-"),
-    fieldTypes,
-    received: signature_key,
-    expected: expectedSignature,
-  });
-
+  const expectedSignature = computeNotificationSignature(order_id, status_code, gross_amount, signatureSecretKey);
   const expected = Buffer.from(expectedSignature);
   const received = Buffer.from(signature_key);
   return expected.length === received.length && timingSafeEqual(expected, received);
@@ -165,7 +153,17 @@ export async function fetchTransactionStatus(orderId: string): Promise<MidtransS
   // Midtrans mengembalikan HTTP 200 dengan status_code "404" bila transaksi belum ada.
   if (response.status === 404 || String(data.status_code) === "404") return null;
   if (!response.ok || !data.transaction_status) {
-    throw new MidtransApiError(`Midtrans Status API gagal (${response.status}).`, response.status);
+    const providerMessage =
+      typeof data.status_message === "string"
+        ? data.status_message
+        : Array.isArray(data.error_messages)
+          ? data.error_messages.filter((message: unknown): message is string => typeof message === "string").join("; ")
+          : "";
+    const detail = providerMessage.slice(0, 300);
+    throw new MidtransApiError(
+      `Midtrans Status API gagal (${response.status})${detail ? `: ${detail}` : "."}`,
+      response.status
+    );
   }
   return data as MidtransStatus;
 }

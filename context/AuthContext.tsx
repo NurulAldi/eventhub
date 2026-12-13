@@ -42,14 +42,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/auth/me", { cache: "no-store" })
+    let active = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 12_000);
+
+    fetch("/api/auth/me", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("Sesi gagal diperiksa.");
         const data = await response.json();
+        if (!active) return;
         setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
       })
-      .catch(() => setUser(null))
-      .finally(() => setIsLoading(false));
+      .catch(() => {
+        if (active) setUser(null);
+      })
+      .finally(() => {
+        window.clearTimeout(timeoutId);
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
   }, []);
 
   const login = async (email: string, password: string): Promise<UserProfile> => {

@@ -15,6 +15,8 @@ export default function NotificationBootstrap() {
   useEffect(() => {
     if (!role || !userId) return;
     let active = true;
+    const controller = new AbortController();
+
     const loadData = async () => {
       try {
         // Sync wishlist, tickets, and notifications with PostgreSQL server
@@ -24,16 +26,20 @@ export default function NotificationBootstrap() {
           syncNotificationsWithServer(userId, role),
         ]);
 
-        const events = await apiGetEvents({ status: "Semua" });
+        if (!active || controller.signal.aborted) return;
+        const events = await apiGetEvents({ status: "Semua" }, controller.signal);
         if (active) generateNotifications(events, role, userId);
       } catch (error) {
-        console.error("Gagal melakukan preload notifikasi:", error);
+        if (!active || controller.signal.aborted) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        console.warn("Gagal melakukan preload notifikasi:", error);
       }
     };
 
     void loadData();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [role, userId]);
 

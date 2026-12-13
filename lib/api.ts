@@ -80,7 +80,7 @@ function getBaseUrl(): string {
 /**
  * Mengambil daftar event dari REST API dengan filter opsional
  */
-export async function apiGetEvents(params: EventQueryParams = {}): Promise<Event[]> {
+export async function apiGetEvents(params: EventQueryParams = {}, signal?: AbortSignal): Promise<Event[]> {
   const url = new URL(`${getBaseUrl()}/api/events`, "http://localhost:3000");
 
   if (params.category && params.category !== "Semua") {
@@ -112,6 +112,7 @@ export async function apiGetEvents(params: EventQueryParams = {}): Promise<Event
       "Content-Type": "application/json",
     },
     cache: "no-store",
+    signal,
   });
 
   if (!response.ok) {
