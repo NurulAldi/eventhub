@@ -215,7 +215,7 @@ export async function syncUserNotifications(
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
            VALUES ($1, $2, 'admin', 'Pengajuan baru', $3, $4, FALSE)
-           ON CONFLICT (id) DO UPDATE
+           ON CONFLICT (user_id, id) DO UPDATE
            SET message = EXCLUDED.message,
                href = EXCLUDED.href,
                read = CASE
@@ -249,7 +249,7 @@ export async function syncUserNotifications(
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
            VALUES ($1, $2, 'user', 'Event dibatalkan', $3, $4, FALSE)
-           ON CONFLICT (id) DO NOTHING`,
+           ON CONFLICT (user_id, id) DO NOTHING`,
           [
             notifId,
             userId,
@@ -270,7 +270,7 @@ export async function syncUserNotifications(
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
              VALUES ($1, $2, 'user', 'H-1 Deadline Pendaftaran', $3, $4, FALSE)
-             ON CONFLICT (id) DO NOTHING`,
+             ON CONFLICT (user_id, id) DO NOTHING`,
             [
               notifId,
               userId,
@@ -286,7 +286,7 @@ export async function syncUserNotifications(
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
              VALUES ($1, $2, 'user', 'H-1 Tanggal Pelaksanaan', $3, $4, FALSE)
-             ON CONFLICT (id) DO NOTHING`,
+             ON CONFLICT (user_id, id) DO NOTHING`,
             [
               notifId,
               userId,
@@ -302,7 +302,7 @@ export async function syncUserNotifications(
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
              VALUES ($1, $2, 'user', 'Event Berlangsung Hari Ini', $3, $4, FALSE)
-             ON CONFLICT (id) DO NOTHING`,
+             ON CONFLICT (user_id, id) DO NOTHING`,
             [
               notifId,
               userId,
@@ -319,7 +319,7 @@ export async function syncUserNotifications(
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
              VALUES ($1, $2, 'user', 'Kuota hampir penuh', $3, $4, FALSE)
-             ON CONFLICT (id) DO NOTHING`,
+             ON CONFLICT (user_id, id) DO NOTHING`,
             [
               notifId,
               userId,
@@ -374,7 +374,7 @@ export async function syncUserNotifications(
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
            VALUES ($1, $2, 'user', $3, $4, '/profil', FALSE)
-           ON CONFLICT (id) DO NOTHING`,
+           ON CONFLICT (user_id, id) DO NOTHING`,
           [notifId, userId, config.title, message]
         );
       }
@@ -395,11 +395,11 @@ export async function createUserNotification(
 ): Promise<void> {
   if (!userId) return;
   
-  const notifId = `custom-${userId}-${Date.now()}`;
+  const notifId = `custom-${userId}-${crypto.randomUUID()}`;
   await query(
     `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
      VALUES ($1, $2, 'user', $3, $4, $5, FALSE)
-     ON CONFLICT (id) DO NOTHING`,
+     ON CONFLICT (user_id, id) DO NOTHING`,
     [notifId, userId, title, message, href || '/profil']
   );
 }

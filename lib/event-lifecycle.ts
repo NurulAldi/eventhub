@@ -23,7 +23,9 @@ export function getCalendarDaysDiff(dateString?: string | null, now = new Date()
   if (![year, month, day].every(Number.isFinite)) return null;
 
   const targetDay = Date.UTC(year, month - 1, day);
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  // Gunakan kalender WIB (Asia/Jakarta, UTC+7) agar konsisten di server UTC maupun browser lokal.
+  const wibNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const today = Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate());
   return Math.round((targetDay - today) / 86400000);
 }
 
@@ -42,6 +44,7 @@ export function getEventLifecycleStatus(
   event: {
     status?: string | null;
     date: string;
+    durationDays?: number | null;
     registrationDeadline?: string | null;
   },
   now = new Date()
@@ -49,6 +52,7 @@ export function getEventLifecycleStatus(
   const isHardClosed = ["completed", "cancelled", "rejected"].includes(event.status || "");
   const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, now);
   const eventDays = getCalendarDaysDiff(event.date, now);
+  const durationDays = Math.max(1, Math.floor(Number(event.durationDays ?? 1)));
 
   if (isHardClosed) {
     return {
@@ -96,7 +100,7 @@ export function getEventLifecycleStatus(
         eventDays,
       };
     }
-    if (eventDays === 0) {
+    if (eventDays <= 0 && eventDays > -durationDays) {
       return {
         stage: "ongoing",
         label: "Berlangsung",

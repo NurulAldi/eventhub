@@ -337,15 +337,33 @@ export async function initSchema(): Promise<void> {
     // 6. Tabel user_notifications (Persistensi Notifikasi Terpusat)
     await client.query(`
       CREATE TABLE IF NOT EXISTS user_notifications (
-        id VARCHAR(128) PRIMARY KEY,
+        id VARCHAR(128) NOT NULL,
         user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         role VARCHAR(16) NOT NULL DEFAULT 'user',
         title VARCHAR(255) NOT NULL,
         message TEXT NOT NULL,
         href TEXT,
         read BOOLEAN NOT NULL DEFAULT FALSE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, id)
       );
+    `);
+    await client.query(`
+      DO $$
+      DECLARE
+        pk_name text;
+        pk_cols int;
+      BEGIN
+        SELECT c.conname, array_length(c.conkey, 1)
+          INTO pk_name, pk_cols
+        FROM pg_constraint c
+        JOIN pg_class t ON c.conrelid = t.oid
+        WHERE t.relname = 'user_notifications' AND c.contype = 'p';
+        IF pk_name IS NOT NULL AND pk_cols = 1 THEN
+          EXECUTE format('ALTER TABLE user_notifications DROP CONSTRAINT %I', pk_name);
+          ALTER TABLE user_notifications ADD PRIMARY KEY (user_id, id);
+        END IF;
+      END $$;
     `);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_notifications_user_role ON user_notifications(user_id, role);`);
 

@@ -139,15 +139,13 @@ export async function syncNotificationsWithServer(userId: string, role: Notifica
         return local?.read ? { ...n, read: true } : n;
       });
 
-      // Server adalah sumber kebenaran untuk notifikasi yang sudah tersimpan di
-      // PostgreSQL. Notifikasi lokal hanya dipertahankan jika server memang belum
-      // punya notifikasi untuk role ini, agar notifikasi yang sudah dibersihkan di
-      // server tidak muncul kembali sebagai duplikat.
-      const combined = mergedServerNotifs.length > 0
-        ? mergedServerNotifs
-        : [...mergedServerNotifs, ...localNotifs].slice(0, MAX_NOTIFICATIONS);
+      // Pertahankan notifikasi lokal (mis. pengingat H-1/kuota) yang belum ada di server
+      // agar status 'read: true' tidak hilang saat halaman dimuat ulang.
+      const serverIds = new Set(mergedServerNotifs.map((n) => n.id));
+      const remainingLocal = localNotifs.filter((n) => !serverIds.has(n.id));
+      const combined = [...mergedServerNotifs, ...remainingLocal].slice(0, MAX_NOTIFICATIONS);
 
-      writeNotifications(userId, combined.slice(0, MAX_NOTIFICATIONS));
+      writeNotifications(userId, combined);
     }
   } catch (error) {
     console.error("Gagal sinkronisasi notifikasi dengan server:", error);

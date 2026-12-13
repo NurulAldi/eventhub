@@ -1,13 +1,21 @@
 "use client";
 
-import { use, useEffect, useState } from "react";
+import { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 
 interface Offer {
   event: { id: string; title: string; category: string };
   eligibility: { eligible: boolean; message?: string };
-  current: { type: "pin" | "featured"; category: string | null; endsAt: string | null; status: string } | null;
+  current: {
+    type: "pin" | "featured";
+    category: string | null;
+    endsAt: string | null;
+    status: string;
+    redirectUrl: string | null;
+    expiresAt: string | null;
+  } | null;
   options: {
     sku: string;
     type: "pin" | "featured";
@@ -22,34 +30,51 @@ const rupiah = (v: number) => `Rp${v.toLocaleString("id-ID")}`;
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" }) : "-";
 
-export default function PromosiPage({ params }: { params: Promise<{ id: string }> }) {
+function PromosiContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const searchParams = useSearchParams();
   const { user, isLoading } = useAuth();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [error, setError] = useState("");
+  const [syncing, setSyncing] = useState(false);
   const [busySku, setBusySku] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
     let active = true;
-    (async () => {
-      const last = sessionStorage.getItem("eventhub_last_order");
-      if (last) {
-        const res = await fetch(`/api/orders/${last}?sync=1`, { cache: "no-store" });
-        if (res.ok && (await res.json()).order.status !== "pending") {
-          sessionStorage.removeItem("eventhub_last_order");
-        }
-      }
+
+    const loadOffer = async () => {
       const res = await fetch(`/api/events/${encodeURIComponent(id)}/promotion`, { cache: "no-store" });
       const data = await res.json();
       if (!active) return;
       if (!res.ok) setError(data.error || "Gagal memuat opsi promosi.");
       else setOffer(data);
-    })().catch(() => active && setError("Gagal memuat opsi promosi."));
+    };
+
+    loadOffer().catch(() => active && setError("Gagal memuat opsi promosi."));
+
+    const orderId = searchParams.get("order_id") || sessionStorage.getItem("eventhub_last_order");
+    if (orderId) {
+      Promise.resolve().then(() => active && setSyncing(true));
+      (async () => {
+        try {
+          const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}?sync=1`, { cache: "no-store" });
+          if (!res.ok) return;
+          const { order } = await res.json();
+          if (order.status !== "pending") {
+            sessionStorage.removeItem("eventhub_last_order");
+            await loadOffer();
+          }
+        } finally {
+          if (active) setSyncing(false);
+        }
+      })().catch(() => active && setSyncing(false));
+    }
+
     return () => {
       active = false;
     };
-  }, [id, user]);
+  }, [id, user, searchParams]);
 
   const buy = async (sku: string) => {
     setBusySku(sku);
@@ -96,7 +121,13 @@ export default function PromosiPage({ params }: { params: Promise<{ id: string }
   return (
     <main className="mx-auto max-w-2xl px-4 py-10 flex flex-col gap-6">
       <h1 className="text-2xl font-bold text-[#29374A]">Promosikan Event</h1>
+      {syncing && (
+        <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+          Memeriksa status pembayaran terbaru…
+        </p>
+      )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!offer && !error && <p className="text-sm text-[#6F7580]">Memuat opsi promosi…</p>}
       {offer && (
         <>
           <p className="text-sm font-semibold">{offer.event.title}</p>
@@ -106,10 +137,30 @@ export default function PromosiPage({ params }: { params: Promise<{ id: string }
             Biaya ini untuk EventHub, terpisah dari harga tiket event.
           </p>
           {offer.current && (
-            <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
-              {offer.current.status === "active"
-                ? `Promosi ${offer.current.type === "featured" ? "Featured" : `Pin · ${offer.current.category}`} aktif sampai ${fmt(offer.current.endsAt)}.`
-                : "Ada pembayaran promosi yang sedang diproses untuk event ini."}
+            <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm flex flex-col gap-2">
+              {offer.current.status === "active" ? (
+                <p>
+                  Promosi {offer.current.type === "featured" ? "Featured" : `Pin · ${offer.current.category}`} aktif sampai{" "}
+                  {fmt(offer.current.endsAt)}.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    Ada pembayaran promosi yang sedang diproses untuk event ini
+                    {offer.current.expiresAt ? ` (batas waktu ${fmt(offer.current.expiresAt)})` : ""}.
+                  </p>
+                  {offer.current.redirectUrl && (
+                    <div>
+                      <a
+                        href={offer.current.redirectUrl}
+                        className="inline-block rounded-lg bg-[#29374A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e2938]"
+                      >
+                        Lanjutkan Pembayaran
+                      </a>
+                    </div>
+                  )}
+                </>
+              )}
             </section>
           )}
           {!offer.eligibility.eligible && !offer.current && (
@@ -153,5 +204,13 @@ export default function PromosiPage({ params }: { params: Promise<{ id: string }
       )}
       <Link href="/profil" className="text-sm underline">Kembali ke profil</Link>
     </main>
+  );
+}
+
+export default function PromosiPage({ params }: { params: Promise<{ id: string }> }) {
+  return (
+    <Suspense fallback={<main className="mx-auto max-w-2xl px-4 py-16 text-sm text-[#6F7580]">Memuat…</main>}>
+      <PromosiContent params={params} />
+    </Suspense>
   );
 }

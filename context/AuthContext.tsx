@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 
 export type UserRole = "guest" | "user" | "admin";
 
@@ -27,6 +27,7 @@ interface AuthContextType {
   login: (email: string, password: string) => Promise<UserProfile>;
   register: (data: { name: string; email: string; university?: string; password: string }) => Promise<void>;
   updateProfile: (data: { name: string; email: string; avatarUrl?: string | null; university?: string | null }) => Promise<void>;
+  refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
   /**
    * Logout dengan reload penuh ke beranda.
@@ -104,11 +105,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Gagal memperbarui profil.");
-    setUser({
+    setUser((prev) => ({
+      ...(prev ?? { role: "user" as UserRole }),
       ...result,
       avatarText: result.name ? result.name.slice(0, 2).toUpperCase() : "U",
-    });
+    }));
   };
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const response = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
+    } catch {
+      // Pertahankan state user saat ini jika pemeriksaan sesi gagal sementara.
+    }
+  }, []);
 
   const logout = async () => {
     const response = await fetch("/api/auth/logout", { method: "POST" });
@@ -142,6 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         updateProfile,
+        refreshUser,
         logout,
         logoutAndRedirect,
       }}

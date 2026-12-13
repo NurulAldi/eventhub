@@ -50,8 +50,8 @@ async function queueDueReminders(): Promise<number> {
        AND e.archived_at IS NULL
        AND u.is_active = TRUE
        AND u.email_verified = TRUE
-       AND e.event_ends_at <= CURRENT_TIMESTAMP - INTERVAL '6 days'
-       AND e.event_ends_at > CURRENT_TIMESTAMP - INTERVAL '8 days'
+       AND COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') <= CURRENT_TIMESTAMP + INTERVAL '1 day'
+       AND COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP - INTERVAL '1 day'
      ON CONFLICT (event_id, email_type) DO NOTHING
      RETURNING id`
   );

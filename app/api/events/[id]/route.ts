@@ -106,6 +106,14 @@ export async function PATCH(
           { status: 409 }
         );
       }
+      if (["rejected", "completed", "cancelled"].includes(existing.status || "")) {
+        return NextResponse.json(
+          { error: `Event dengan status '${existing.status}' tidak dapat diedit.` },
+          { status: 409 }
+        );
+      }
+
+      delete body.rejectionReason;
 
       const scheduleChanged =
         body.date !== undefined ||
@@ -150,7 +158,8 @@ export async function PATCH(
       errorMessage.includes("wajib") ||
       errorMessage.includes("harus") ||
       errorMessage.includes("karakter") ||
-      errorMessage.includes("tidak dapat diedit");
+      errorMessage.includes("tidak boleh") ||
+      errorMessage.includes("tidak dapat");
 
     return NextResponse.json(
       { error: errorMessage },

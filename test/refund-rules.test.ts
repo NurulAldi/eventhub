@@ -9,11 +9,13 @@ test("refund penuh pada order paid", () => {
   assert.deepEqual(p, { ok: true, amount: 19900, full: true, nextStatus: "refunded" });
 });
 
-test("refund sebagian lalu sisa menjadi penuh", () => {
+test("refund sebagian lalu sebagian lagi lalu sisa menjadi penuh", () => {
   const first = planRefund({ ...base, orderStatus: "paid", requested: 5000 });
   assert.ok(first.ok && !first.full && first.nextStatus === "partially_refunded");
-  const second = planRefund({ orderAmount: 19900, orderStatus: "partially_refunded", alreadyRefunded: 5000 });
-  assert.ok(second.ok && second.amount === 14900 && second.full && second.nextStatus === "refunded");
+  const second = planRefund({ orderAmount: 19900, orderStatus: "partially_refunded", alreadyRefunded: 5000, requested: 4900 });
+  assert.ok(second.ok && second.amount === 4900 && !second.full && second.nextStatus === "partially_refunded");
+  const third = planRefund({ orderAmount: 19900, orderStatus: "partially_refunded", alreadyRefunded: 9900 });
+  assert.ok(third.ok && third.amount === 10000 && third.full && third.nextStatus === "refunded");
 });
 
 test("nominal melebihi sisa atau tidak valid ditolak", () => {

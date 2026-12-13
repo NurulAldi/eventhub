@@ -23,7 +23,6 @@ import {
 } from "@/lib/monetization/listing";
 import {
   getRegisteredTickets,
-  removeRegisteredTickets,
   saveRegisteredTickets,
   subscribeToTickets,
 } from "@/lib/tickets";
@@ -159,7 +158,9 @@ export default function ProfilePage() {
       }
     })();
     const unsubscribeWishlist = subscribeToWishlist(() => {
-      void loadSavedEventsAndSubmissions();
+      if (!isMounted) return;
+      const latestIds = new Set(getWishlistIds(userId));
+      setSavedEvents((prev) => prev.filter((event) => latestIds.has(event.id)));
     });
 
     return () => {
@@ -199,7 +200,6 @@ export default function ProfilePage() {
 
         // Ambil tiket resmi dari PostgreSQL
         const serverTickets = await withTimeout(apiGetUserRegistrations()).catch(() => getRegisteredTickets(userId));
-        saveRegisteredTickets(userId, serverTickets);
         const tickets = serverTickets;
 
         const ticketEvents = await Promise.all(
@@ -215,12 +215,6 @@ export default function ProfilePage() {
         const validTicketEntries = ticketEvents
           .map((event, index) => ({ event, ticket: tickets[index] }))
           .filter((entry): entry is { event: Event; ticket: RegisteredEvent } => entry.event !== null);
-        const removedTicketIds = tickets
-          .filter((ticket, index) => ticketEvents[index] === null)
-          .map((ticket) => ticket.eventId);
-        if (removedTicketIds.length > 0) {
-          removeRegisteredTickets(userId, removedTicketIds);
-        }
 
         // Hapus tiket jika event diselenggarakan oleh pengguna itu sendiri
         const ownEventTicketIds = validTicketEntries
@@ -231,12 +225,13 @@ export default function ProfilePage() {
           )
           .map(({ ticket }) => ticket.eventId);
 
-        if (ownEventTicketIds.length > 0) {
-          removeRegisteredTickets(userId, ownEventTicketIds);
-        }
-
         const allowedTicketEntries = validTicketEntries.filter(
           (entry) => !ownEventTicketIds.includes(entry.ticket.eventId)
+        );
+        saveRegisteredTickets(
+          userId,
+          allowedTicketEntries.map((entry) => entry.ticket),
+          { notify: false }
         );
 
         if (isMounted) {
@@ -245,45 +240,6 @@ export default function ProfilePage() {
             Object.fromEntries(
               allowedTicketEntries.map(({ ticket, event }) => [ticket.eventId, event.status])
             )
-          );
-        }
-
-        // Sinkronisasi wishlist server (pemuatannya awal ditangani effect khusus).
-        const wishlistRes = await withTimeout(apiGetWishlist()).catch(() => null);
-        const serverWishlistEvents = wishlistRes?.events || [];
-        const serverWishlistIds = wishlistRes?.ids || [];
-        const localWishlistIds = getWishlistIds(userId);
-
-        const wishlistIds = Array.from(new Set([...serverWishlistIds, ...localWishlistIds]));
-        if (wishlistRes && isMounted) {
-          writeWishlistIds(userId, wishlistIds);
-        }
-
-        const wishlistEventMap = new Map(
-          serverWishlistEvents.map((event) => [event.id, event])
-        );
-
-        await Promise.all(
-          wishlistIds.map(async (eventId) => {
-            if (wishlistEventMap.has(eventId)) return;
-            try {
-              const event = await withTimeout(apiGetEventById(eventId));
-              wishlistEventMap.set(event.id, event);
-            } catch (err) {
-              if (err instanceof Error && err.message === "Event tidak ditemukan.") {
-                toggleWishlist(userId, eventId);
-                return;
-              }
-              throw err;
-            }
-          })
-        );
-
-        if (isMounted) {
-          setSavedEvents(
-            wishlistIds
-              .map((eventId) => wishlistEventMap.get(eventId))
-              .filter((event): event is Event => event !== undefined)
           );
         }
 

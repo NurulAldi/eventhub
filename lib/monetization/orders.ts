@@ -193,6 +193,7 @@ export async function createCheckoutOrder(
 ): Promise<{ order: OrderView; reused: boolean }> {
   const client = await getPool().connect();
   let orderId: string;
+  let orderCreatedAt: Date;
   let snapshot: ProductSnapshot;
   try {
     await client.query("BEGIN");
@@ -275,13 +276,16 @@ export async function createCheckoutOrder(
         `SELECT * FROM orders
           WHERE user_id = $1 AND product_id = $2 AND status = 'pending'
             AND event_id IS NOT DISTINCT FROM $3
-            AND expires_at > CURRENT_TIMESTAMP AND provider_redirect_url IS NOT NULL
+            AND expires_at > CURRENT_TIMESTAMP
           ORDER BY created_at DESC LIMIT 1`,
         [input.user.id, product.id, eventId]
       )
     ).rows[0];
     if (pending) {
       await client.query("COMMIT");
+      if (!pending.provider_redirect_url) {
+        throw new CheckoutError("Checkout sedang diproses, coba lagi sebentar.", 409);
+      }
       return { order: toView(pending), reused: true };
     }
 
@@ -302,12 +306,12 @@ export async function createCheckoutOrder(
       priceIdr: product.price_idr,
       durationDays: product.duration_days,
     };
-    const inserted = await client.query<{ id: string }>(
+    const inserted = await client.query<{ id: string; created_at: Date }>(
       `INSERT INTO orders
          (user_id, product_id, product_snapshot, amount_idr, currency, idempotency_key, event_id, expires_at)
        VALUES ($1, $2, $3::jsonb, $4, 'IDR', $5, $7,
                CURRENT_TIMESTAMP + ($6 * INTERVAL '1 minute'))
-       RETURNING id`,
+       RETURNING id, created_at`,
       [
         input.user.id,
         product.id,
@@ -319,6 +323,7 @@ export async function createCheckoutOrder(
       ]
     );
     orderId = inserted.rows[0].id;
+    orderCreatedAt = new Date(inserted.rows[0].created_at);
     await client.query(
       `INSERT INTO order_status_history (order_id, from_status, to_status, reason)
        VALUES ($1, NULL, 'pending', 'Order dibuat')`,
@@ -348,6 +353,7 @@ export async function createCheckoutOrder(
       grossAmount: snapshot.priceIdr,
       itemName: snapshot.name,
       expiresInMinutes: ORDER_TTL_MINUTES,
+      startTime: orderCreatedAt,
       customer: { name: input.user.name, email: input.user.email },
       finishUrl: input.finishUrl,
     });
@@ -668,6 +674,7 @@ export async function processMidtransNotification(
     payload.transaction_status,
     payload.status_code,
     payload.fraud_status ?? "",
+    payload.refund_amount ?? "",
   ].join(":");
 
   const inserted = await queryOne<{ id: string }>(

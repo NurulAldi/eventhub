@@ -107,9 +107,10 @@ export async function toggleUserWishlist(
     status: string;
     event_type: string;
     event_ends_at: Date | string | null;
+    listing_expires_at: Date | string | null;
     archived_at: Date | string | null;
   }>(
-    `SELECT id, status, event_type, event_ends_at, archived_at FROM events WHERE id = $1`,
+    `SELECT id, status, event_type, event_ends_at, listing_expires_at, archived_at FROM events WHERE id = $1`,
     [eventId]
   );
   if (!event) {
@@ -129,10 +130,14 @@ export async function toggleUserWishlist(
     return { isInWishlist: false };
   } else {
     // Event yang tidak aktif tidak boleh masuk wishlist.
+    const effectiveExpiryMs = event.listing_expires_at
+      ? new Date(event.listing_expires_at).getTime()
+      : event.event_ends_at
+        ? new Date(event.event_ends_at).getTime() + 7 * 24 * 60 * 60 * 1000
+        : null;
     if (
       event.archived_at ||
-      (event.event_type !== "information" &&
-        (!event.event_ends_at || new Date(event.event_ends_at).getTime() <= Date.now() - 7 * 24 * 60 * 60 * 1000)) ||
+      (event.event_type !== "information" && (effectiveExpiryMs === null || effectiveExpiryMs <= Date.now())) ||
       !ACTIVE_WISHLIST_EVENT_STATUSES.includes(event.status as (typeof ACTIVE_WISHLIST_EVENT_STATUSES)[number])
     ) {
       throw new Error("Event ini tidak aktif sehingga tidak dapat disimpan ke wishlist.");
@@ -160,7 +165,8 @@ export async function addToUserWishlist(userId: string, eventId: string): Promis
        AND archived_at IS NULL
        AND status IN (${activeStatusList})
        AND (event_type = 'information' OR COALESCE(listing_expires_at, event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP)
-     ON CONFLICT (user_id, event_id) DO NOTHING`,
+     ON CONFLICT (user_id, event_id) DO NOTHING
+     RETURNING event_id`,
     [userId, eventId]
   );
   return res.length > 0;

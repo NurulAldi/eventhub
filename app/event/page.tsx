@@ -90,12 +90,16 @@ function EventListContent() {
 
   useEffect(() => {
     let isMounted = true;
-    apiGetEvents({
-      category: "Semua",
-      price: appliedPriceFilter,
-      sortBy: sortBy,
-      search: appliedSearch,
-    })
+    void Promise.resolve()
+      .then(() => {
+        if (isMounted) setIsLoading(true);
+        return apiGetEvents({
+          category: "Semua",
+          price: appliedPriceFilter,
+          sortBy: sortBy,
+          search: appliedSearch,
+        });
+      })
       .then((data) => {
         if (isMounted) {
           const today = new Date();
@@ -163,21 +167,21 @@ function EventListContent() {
 
   const handleKeywordSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const nextSearch = pendingSearch.trim();
     setCurrentPage(1);
-    setIsLoading(true);
-    setAppliedSearch(pendingSearch.trim());
+    if (nextSearch === appliedSearch) return;
+    setAppliedSearch(nextSearch);
   };
 
   const handleClearSearch = () => {
     setPendingSearch("");
-    setIsLoading(true);
-    setAppliedSearch("");
     setCurrentPage(1);
+    if (appliedSearch === "") return;
+    setAppliedSearch("");
   };
 
   const handleResetFilters = () => {
     setCurrentPage(1);
-    setIsLoading(true);
     setSelectedCategories([]);
     setSelectedTypes([]);
     setSelectedStatus([]);
@@ -195,17 +199,17 @@ function EventListContent() {
   const handleTopSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setCurrentPage(1);
-    setIsLoading(true);
-    setAppliedSearch(searchBarInput);
     setPendingSearch(searchBarInput);
+    if (searchBarInput === appliedSearch) return;
+    setAppliedSearch(searchBarInput);
   };
 
   const handleKeywordClick = (kw: string) => {
     setCurrentPage(1);
-    setIsLoading(true);
     setSearchBarInput(kw);
-    setAppliedSearch(kw);
     setPendingSearch(kw);
+    if (kw === appliedSearch) return;
+    setAppliedSearch(kw);
   };
 
   const toggleCategory = (cat: string) => {
@@ -787,7 +791,33 @@ function EventListContent() {
                     {appliedCategories.map((cat) => (
                       <span key={cat} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-700 text-white text-xs font-medium">
                         {cat}
-                        <button type="button" onClick={() => { setAppliedCategories([]); setSelectedCategories([]); }} className="hover:text-blue-200 cursor-pointer">✕</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedCategories((prev) => prev.filter((c) => c !== cat));
+                            setSelectedCategories((prev) => prev.filter((c) => c !== cat));
+                            setCurrentPage(1);
+                          }}
+                          className="hover:text-blue-200 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                    {appliedTypes.map((type) => (
+                      <span key={type} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-medium">
+                        Mode: {type}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedTypes((prev) => prev.filter((t) => t !== type));
+                            setSelectedTypes((prev) => prev.filter((t) => t !== type));
+                            setCurrentPage(1);
+                          }}
+                          className="hover:text-indigo-900 cursor-pointer"
+                        >
+                          ✕
+                        </button>
                       </span>
                     ))}
                     {appliedPriceFilter !== "semua" && (

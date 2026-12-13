@@ -1,7 +1,8 @@
 "use client";
 
-import { use, useEffect, useState } from "react";
+import { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 
 interface Offer {
@@ -16,35 +17,52 @@ const rupiah = (v: number) => `Rp${v.toLocaleString("id-ID")}`;
 const fmt = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" }) : "-";
 
-export default function PerpanjangPage({ params }: { params: Promise<{ id: string }> }) {
+function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const searchParams = useSearchParams();
   const { user, isLoading } = useAuth();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [error, setError] = useState("");
+  const [syncing, setSyncing] = useState(false);
   const [busySku, setBusySku] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
     let active = true;
-    (async () => {
-      // Sinkronkan order terakhir (setelah redirect dari pembayaran) sebelum memuat penawaran.
-      const last = sessionStorage.getItem("eventhub_last_order");
-      if (last) {
-        const res = await fetch(`/api/orders/${last}?sync=1`, { cache: "no-store" });
-        if (res.ok && (await res.json()).order.status !== "pending") {
-          sessionStorage.removeItem("eventhub_last_order");
-        }
-      }
+
+    const loadOffer = async () => {
       const res = await fetch(`/api/events/${encodeURIComponent(id)}/extension`, { cache: "no-store" });
       const data = await res.json();
       if (!active) return;
       if (!res.ok) setError(data.error || "Gagal memuat opsi perpanjangan.");
       else setOffer(data);
-    })().catch(() => active && setError("Gagal memuat opsi perpanjangan."));
+    };
+
+    // Muat penawaran langsung tanpa menunggu panggilan jaringan ke Midtrans agar konten cepat tampil.
+    loadOffer().catch(() => active && setError("Gagal memuat opsi perpanjangan."));
+
+    const orderId = searchParams.get("order_id") || sessionStorage.getItem("eventhub_last_order");
+    if (orderId) {
+      Promise.resolve().then(() => active && setSyncing(true));
+      (async () => {
+        try {
+          const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}?sync=1`, { cache: "no-store" });
+          if (!res.ok) return;
+          const { order } = await res.json();
+          if (order.status !== "pending") {
+            sessionStorage.removeItem("eventhub_last_order");
+            await loadOffer();
+          }
+        } finally {
+          if (active) setSyncing(false);
+        }
+      })().catch(() => active && setSyncing(false));
+    }
+
     return () => {
       active = false;
     };
-  }, [id, user]);
+  }, [id, user, searchParams]);
 
   const buy = async (sku: string) => {
     setBusySku(sku);
@@ -78,7 +96,13 @@ export default function PerpanjangPage({ params }: { params: Promise<{ id: strin
   return (
     <main className="mx-auto max-w-2xl px-4 py-10 flex flex-col gap-6">
       <h1 className="text-2xl font-bold text-[#29374A]">Perpanjang Masa Tampil</h1>
+      {syncing && (
+        <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+          Memeriksa status pembayaran terbaru…
+        </p>
+      )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!offer && !error && <p className="text-sm text-[#6F7580]">Memuat informasi event…</p>}
       {offer && (
         <>
           <section className="rounded-xl border border-[#E4DCCF] bg-[#FFFCF6] p-5 text-sm flex flex-col gap-1">
@@ -115,5 +139,13 @@ export default function PerpanjangPage({ params }: { params: Promise<{ id: strin
       )}
       <Link href="/profil" className="text-sm underline">Kembali ke profil</Link>
     </main>
+  );
+}
+
+export default function PerpanjangPage({ params }: { params: Promise<{ id: string }> }) {
+  return (
+    <Suspense fallback={<main className="mx-auto max-w-2xl px-4 py-16 text-sm text-[#6F7580]">Memuat…</main>}>
+      <PerpanjangContent params={params} />
+    </Suspense>
   );
 }

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { queryOne } from "@/lib/db";
 import { setSession, verifyPassword, type AuthUser } from "@/lib/auth";
 import { loginSchema, formatZodError } from "@/lib/validations";
+import { isPostingAccessEnforced } from "@/lib/monetization/config";
+import { getPostingAccess } from "@/lib/monetization/entitlements";
 import { checkRateLimit, createRateLimitErrorResponse, getClientIp } from "@/lib/rate-limit";
 
 interface LoginRow extends AuthUser {
@@ -59,6 +61,11 @@ export async function POST(request: NextRequest) {
     }
 
     await setSession(user.id);
+    const postingAccess =
+      user.role === "user"
+        ? { ...(await getPostingAccess(user.id)), enforced: isPostingAccessEnforced() }
+        : undefined;
+
     return NextResponse.json({
       id: user.id,
       name: user.name,
@@ -66,6 +73,7 @@ export async function POST(request: NextRequest) {
       university: user.university,
       avatarUrl: user.avatarUrl || null,
       role: user.role,
+      postingAccess,
     });
   } catch (error) {
     console.error("[API_AUTH_LOGIN_ERROR]:", error);

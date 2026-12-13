@@ -8,7 +8,7 @@ import type { AdminUser } from "@/types";
 
 export default function AdminUsersPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
 
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -24,10 +24,11 @@ export default function AdminUsersPage() {
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isAuthLoading) return;
     if (user?.role !== "admin") {
       router.replace("/");
     }
-  }, [router, user?.role]);
+  }, [isAuthLoading, router, user?.role]);
 
   const handleRefresh = async () => {
     setIsLoading(true);
@@ -44,7 +45,7 @@ export default function AdminUsersPage() {
   };
 
   useEffect(() => {
-    if (user?.role !== "admin") return;
+    if (isAuthLoading || user?.role !== "admin") return;
     let isMounted = true;
 
     apiGetAdminUsers()
@@ -64,7 +65,7 @@ export default function AdminUsersPage() {
     return () => {
       isMounted = false;
     };
-  }, [user?.role]);
+  }, [isAuthLoading, user?.role]);
 
   const showNotification = (msg: string) => {
     setActionSuccessMsg(msg);
@@ -118,6 +119,7 @@ export default function AdminUsersPage() {
 
   // Toggle user active status
   const handleToggleStatus = async (targetUser: AdminUser) => {
+    if (isSaving) return;
     const nextStatus = !targetUser.isActive;
     const actionName = nextStatus ? "mengaktifkan" : "menonaktifkan";
 
@@ -125,17 +127,21 @@ export default function AdminUsersPage() {
       return;
     }
 
+    setIsSaving(true);
     try {
       const updated = await apiUpdateAdminUser(targetUser.id, { isActive: nextStatus });
       setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updated : u)));
       showNotification(`Akun "${targetUser.name}" berhasil di${nextStatus ? "aktifkan" : "nonaktifkan"}.`);
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal mengubah status akun.");
+    } finally {
+      setIsSaving(false);
     }
-};
+  };
 
   // Delete user
   const handleDeleteUser = async (targetUser: AdminUser) => {
+    if (isSaving) return;
     if (
       !confirm(
         `PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna "${targetUser.name}" (${targetUser.email}) secara permanen dari sistem?`
@@ -144,14 +150,25 @@ export default function AdminUsersPage() {
       return;
     }
 
+    setIsSaving(true);
     try {
       await apiDeleteAdminUser(targetUser.id);
       setUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
       showNotification(`Pengguna "${targetUser.name}" berhasil dihapus.`);
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal menghapus pengguna.");
+    } finally {
+      setIsSaving(false);
     }
   };
+
+  if (isAuthLoading) {
+    return (
+      <div className="flex-1 p-12 text-center">
+        <p className="text-sm text-[#6F7580]">Memeriksa akses admin...</p>
+      </div>
+    );
+  }
 
   if (user?.role !== "admin") return null;
 
@@ -421,8 +438,9 @@ export default function AdminUsersPage() {
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
+                            disabled={isSaving}
                             onClick={() => handleToggleStatus(u)}
-                            className={`px-2.5 py-1 text-xs font-semibold rounded border transition cursor-pointer ${
+                            className={`px-2.5 py-1 text-xs font-semibold rounded border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                               u.isActive
                                 ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
                                 : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
@@ -434,8 +452,9 @@ export default function AdminUsersPage() {
 
                           <button
                             type="button"
+                            disabled={isSaving}
                             onClick={() => handleDeleteUser(u)}
-                            className="px-2.5 py-1 text-xs font-semibold rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 transition cursor-pointer"
+                            className="px-2.5 py-1 text-xs font-semibold rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             title="Hapus akun pengguna"
                           >
                             Hapus

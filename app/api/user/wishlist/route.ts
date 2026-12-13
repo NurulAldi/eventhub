@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
 import {
+  addToUserWishlist,
   getUserWishlistEventIds,
   getUserWishlistEvents,
+  isEventInWishlist,
+  removeFromUserWishlist,
   toggleUserWishlist,
 } from "@/lib/services/wishlist-service";
 import { wishlistActionSchema, formatZodError } from "@/lib/validations";
@@ -41,14 +44,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { eventId } = validation.data;
-    const result = await toggleUserWishlist(user.id, eventId);
+    const { eventId, action } = validation.data;
+    let isInWishlist: boolean;
+    if (action === "add") {
+      await addToUserWishlist(user.id, eventId);
+      isInWishlist = await isEventInWishlist(user.id, eventId);
+    } else if (action === "remove") {
+      await removeFromUserWishlist(user.id, eventId);
+      isInWishlist = false;
+    } else {
+      const result = await toggleUserWishlist(user.id, eventId);
+      isInWishlist = result.isInWishlist;
+    }
     const updatedIds = await getUserWishlistEventIds(user.id);
 
     return NextResponse.json(
       {
         success: true,
-        isInWishlist: result.isInWishlist,
+        isInWishlist,
         ids: updatedIds,
       },
       { status: 200 }

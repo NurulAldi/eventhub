@@ -87,7 +87,11 @@ export default function LoginPage() {
               </label>
               <button
                 type="button"
-                onClick={() => alert("Simulasi: Link reset password telah dikirim ke email kampus Anda.")}
+                onClick={() =>
+                  alert(
+                    "Fitur reset kata sandi mandiri belum tersedia. Silakan hubungi administrator EventHub untuk bantuan pemulihan akun."
+                  )
+                }
                 className="text-xs text-[#6F7580] hover:text-[#29374A] cursor-pointer"
               >
                 Lupa Password?

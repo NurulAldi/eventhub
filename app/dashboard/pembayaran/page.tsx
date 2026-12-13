@@ -64,6 +64,7 @@ export default function PembayaranPage() {
   const [q, setQ] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
 
   const [active, setActive] = useState<ActiveAccess[]>([]);
@@ -96,7 +97,9 @@ export default function PembayaranPage() {
   const open = (id: string) => api<Detail>(`/api/admin/orders/${id}`).then(setDetail).catch((e) => setMsg(e.message));
 
   const act = async (orderId: string, body: Record<string, unknown>, confirmText?: string) => {
+    if (busy) return;
     if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(true);
     setMsg("");
     try {
       const res = await post(`/api/admin/orders/${orderId}`, body);
@@ -105,17 +108,26 @@ export default function PembayaranPage() {
       await open(orderId);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Gagal.");
+    } finally {
+      setBusy(false);
     }
   };
 
   const doRefund = (o: OrderRow) => {
+    if (busy) return;
     const reason = window.prompt("Alasan refund (wajib, dicatat di audit):");
     if (!reason) return;
     const partial = window.prompt(`Nominal refund (kosongkan untuk sisa penuh). Order ${rupiah(o.amountIdr)}, sudah direfund ${rupiah(o.refundedIdr)}:`);
+    if (partial === null) return;
+    const trimmed = partial.trim();
+    if (trimmed && !/^\d+$/.test(trimmed)) {
+      setMsg("Nominal refund harus berupa angka bulat tanpa pemisah.");
+      return;
+    }
     const revoke = window.confirm("Cabut manfaat (akses posting/promosi) jika refund penuh? OK = cabut, Batal = pertahankan.");
     void act(
       o.id,
-      { action: "refund", reason, revokeBenefit: revoke, ...(partial ? { amountIdr: Number(partial) } : {}) },
+      { action: "refund", reason, revokeBenefit: revoke, ...(trimmed ? { amountIdr: Number(trimmed) } : {}) },
       "Refund akan dikirim ke Midtrans dan tidak dapat dibatalkan setelah dikonfirmasi. Lanjutkan?"
     );
   };
@@ -204,17 +216,18 @@ export default function PembayaranPage() {
                 <button onClick={() => setDetail(null)} className="underline">Tutup</button>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button onClick={() => act(detail.order.id, { action: "sync" })} className="rounded-md border px-3 py-1.5">Sinkronkan dgn Midtrans</button>
+                <button disabled={busy} onClick={() => act(detail.order.id, { action: "sync" })} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Sinkronkan dgn Midtrans</button>
                 {["paid", "paid_late", "refund_pending", "partially_refunded"].includes(detail.order.status) && !detail.order.pendingRefund && (
-                  <button onClick={() => doRefund(detail.order)} className="rounded-md bg-red-700 text-white px-3 py-1.5">Refund…</button>
+                  <button disabled={busy} onClick={() => doRefund(detail.order)} className="rounded-md bg-red-700 text-white px-3 py-1.5 disabled:opacity-50">Refund…</button>
                 )}
                 {detail.order.needsReview && (
                   <button
+                    disabled={busy}
                     onClick={() => {
                       const note = window.prompt("Catatan penyelesaian peninjauan (wajib):");
                       if (note) void act(detail.order.id, { action: "resolve_review", note });
                     }}
-                    className="rounded-md border px-3 py-1.5"
+                    className="rounded-md border px-3 py-1.5 disabled:opacity-50"
                   >
                     Tandai selesai ditinjau
                   </button>
@@ -231,12 +244,12 @@ export default function PembayaranPage() {
                         {r.failure_reason && <span className="block text-xs text-red-700">{r.failure_reason}</span>}
                         {r.status === "pending" && (
                           <span className="flex flex-wrap gap-2 mt-1">
-                            <button className="underline" onClick={() => act(detail.order.id, { action: "retry_refund", refundId: r.id })}>Coba kirim ulang ke Midtrans</button>
-                            <button className="underline" onClick={() => {
+                            <button disabled={busy} className="underline disabled:opacity-50" onClick={() => act(detail.order.id, { action: "retry_refund", refundId: r.id })}>Coba kirim ulang ke Midtrans</button>
+                            <button disabled={busy} className="underline disabled:opacity-50" onClick={() => {
                               const ref = window.prompt("Referensi refund dari dashboard Midtrans:");
                               if (ref) void act(detail.order.id, { action: "confirm_manual_refund", refundId: r.id, providerRef: ref }, "Pastikan refund benar-benar sudah diproses di Midtrans. Lanjutkan?");
                             }}>Konfirmasi refund manual</button>
-                            <button className="underline" onClick={() => {
+                            <button disabled={busy} className="underline disabled:opacity-50" onClick={() => {
                               const note = window.prompt("Alasan menolak/membatalkan permintaan refund:");
                               if (note) void act(detail.order.id, { action: "reject_refund", refundId: r.id, note });
                             }}>Batalkan permintaan</button>
@@ -273,8 +286,15 @@ export default function PembayaranPage() {
               <input value={grantNote} onChange={(e) => setGrantNote(e.target.value)} className="rounded-md border px-2 py-1.5 w-64" />
             </label>
             <button
-              disabled={!grantUser}
-              onClick={() => post("/api/admin/entitlements", { userId: grantUser, days: grantDays, note: grantNote }).then(() => { setMsg("Akses diberikan."); reload(); }).catch((e) => setMsg(e.message))}
+              disabled={!grantUser || busy}
+              onClick={() => {
+                if (busy) return;
+                setBusy(true);
+                void post("/api/admin/entitlements", { userId: grantUser, days: grantDays, note: grantNote })
+                  .then(() => { setMsg("Akses diberikan."); reload(); })
+                  .catch((e) => setMsg(e.message))
+                  .finally(() => setBusy(false));
+              }}
               className="rounded-md bg-[#244777] text-white px-3 py-1.5 disabled:opacity-50"
             >
               Beri akses
@@ -290,10 +310,15 @@ export default function PembayaranPage() {
                     <td>{a.source}</td>
                     <td>{fmt(a.expiresAt)}</td>
                     <td>
-                      <button className="underline text-red-700" onClick={() => {
+                      <button disabled={busy} className="underline text-red-700 disabled:opacity-50" onClick={() => {
+                        if (busy) return;
                         const note = window.prompt("Alasan mencabut akses:");
                         if (note === null) return;
-                        void post("/api/admin/entitlements", { userId: a.userId, note }, "DELETE").then(() => { setMsg("Akses dicabut."); reload(); }).catch((e) => setMsg(e.message));
+                        setBusy(true);
+                        void post("/api/admin/entitlements", { userId: a.userId, note }, "DELETE")
+                          .then(() => { setMsg("Akses dicabut."); reload(); })
+                          .catch((e) => setMsg(e.message))
+                          .finally(() => setBusy(false));
                       }}>Cabut</button>
                     </td>
                   </tr>

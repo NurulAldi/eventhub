@@ -17,7 +17,7 @@ import {
 } from "@/lib/notifications";
 
 export default function NotificationsPage() {
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
   const router = useRouter();
   const role = user?.role === "admin" ? "admin" : user?.role === "user" ? "user" : null;
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -26,6 +26,7 @@ export default function NotificationsPage() {
   const [loadedRole, setLoadedRole] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isAuthLoading) return;
     if (!role) {
       router.replace("/login");
       return;
@@ -62,7 +63,23 @@ export default function NotificationsPage() {
       unsubscribe();
       window.clearInterval(timer);
     };
-  }, [role, router, user?.id]);
+  }, [isAuthLoading, role, router, user?.id]);
+
+  if (isAuthLoading) {
+    return (
+      <main className="flex-1 max-w-4xl w-full mx-auto px-6 lg:px-16 py-10">
+        <div className="animate-pulse">
+          <div className="h-8 w-40 rounded bg-[#E4DCCF]" />
+          <div className="mt-2 h-4 w-80 max-w-full rounded bg-[#F0E9DC]" />
+        </div>
+        <div className="mt-8 flex flex-col gap-3 animate-pulse">
+          {[1, 2, 3].map((item) => (
+            <div key={item} className="h-28 rounded-xl border border-[#E4DCCF] bg-[#F0E9DC]" />
+          ))}
+        </div>
+      </main>
+    );
+  }
 
   if (!role) return null;
 

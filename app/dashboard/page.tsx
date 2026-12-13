@@ -10,7 +10,7 @@ import { isHttpUrl } from "@/lib/http-url";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
   const [eventList, setEventList] = useState<Event[]>([]);
   const [totalUsers, setTotalUsers] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -51,15 +51,24 @@ export default function AdminDashboardPage() {
   };
 
   useEffect(() => {
+    if (isAuthLoading) return;
     if (user?.role !== "admin") {
       router.replace("/");
     }
-  }, [router, user?.role]);
+  }, [isAuthLoading, router, user?.role]);
 
   useEffect(() => {
-    if (user?.role !== "admin") return;
+    if (isAuthLoading || user?.role !== "admin") return;
     loadAdminData();
-  }, [refreshKey, user?.role]);
+  }, [isAuthLoading, refreshKey, user?.role]);
+
+  if (isAuthLoading) {
+    return (
+      <div className="flex-1 p-12 text-center">
+        <p className="text-sm text-[#6F7580]">Memeriksa akses admin...</p>
+      </div>
+    );
+  }
 
   if (user?.role !== "admin") return null;
 

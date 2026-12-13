@@ -1,6 +1,6 @@
 "use client";
 
-import { DragEvent, FormEvent, useEffect, useMemo, useState } from "react";
+import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { apiCreateEvent, apiGetEventById, apiUpdateEvent } from "@/lib/api";
@@ -13,6 +13,7 @@ import {
   isEventTimeZone,
 } from "@/lib/event-time";
 import { saveSubmittedEvent } from "@/lib/submissions";
+import { isHttpUrl } from "@/lib/http-url";
 
 const EventLocationPicker = dynamic(() => import("@/components/EventLocationPicker"), {
   ssr: false,
@@ -174,7 +175,7 @@ const initialForm = createInitialForm();
 
 export default function EventSubmissionPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
   const [form, setForm] = useState<ReturnType<typeof createInitialForm>>(() => createInitialForm(user?.name));
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof typeof form, string>>>({});
@@ -185,6 +186,25 @@ export default function EventSubmissionPage() {
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
   const [pendingImageFile, setPendingImageFile] = useState<File>();
   const [pendingDescriptionFiles, setPendingDescriptionFiles] = useState<Record<string, File>>({});
+  const errorTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (editTargetId || !user?.name) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setForm((current) => (current.organizer ? current : { ...current, organizer: user.name }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [editTargetId, user?.name]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -318,8 +338,24 @@ export default function EventSubmissionPage() {
     const showValidationError = (message: string) => {
       setFieldErrors(nextFieldErrors);
       setError(message);
-      window.setTimeout(() => setError(""), 5000);
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = window.setTimeout(() => setError(""), 5000);
     };
+
+    if (form.title.trim() && form.title.trim().length < 3) {
+      nextFieldErrors.title = "Judul event minimal 3 karakter.";
+    }
+    if (form.eventType === "event") {
+      if (form.quota.trim() && (!Number.isInteger(Number(form.quota)) || Number(form.quota) < 1)) {
+        nextFieldErrors.quota = "Kuota peserta minimal 1.";
+      }
+      if (form.price.trim() && (Number.isNaN(Number(form.price)) || Number(form.price) < 0)) {
+        nextFieldErrors.price = "Harga tiket tidak boleh negatif.";
+      }
+      if (form.eventLink.trim() && !isHttpUrl(form.eventLink.trim())) {
+        nextFieldErrors.eventLink = "Tautan event harus diawali http:// atau https://.";
+      }
+    }
 
     if (Object.keys(nextFieldErrors).length > 0) {
       showValidationError("Mohon periksa kembali kolom yang ditandai merah.");
@@ -388,9 +424,9 @@ export default function EventSubmissionPage() {
       const imageUrl = pendingImageFile ? await uploadImage(pendingImageFile) : form.image.trim();
       const descriptionBlocks = await Promise.all(
         form.descriptionBlocks
-          .filter((block) => block.content.trim() || pendingDescriptionFiles[block.id])
+          .filter((block) => block.content.trim() || (block.type === "image" && pendingDescriptionFiles[block.id]))
           .map(async (block) => {
-            const file = pendingDescriptionFiles[block.id];
+            const file = block.type === "image" ? pendingDescriptionFiles[block.id] : undefined;
             return file ? { ...block, content: await uploadImage(file) } : block;
           })
       );
@@ -441,6 +477,14 @@ export default function EventSubmissionPage() {
       setIsSubmitting(false);
     }
   };
+
+  if (isAuthLoading) {
+    return (
+      <div className="flex-1 p-12 text-center">
+        <p className="text-sm text-[#6F7580]">Memeriksa sesi akun...</p>
+      </div>
+    );
+  }
 
   if (!user || user.role !== "user") {
     return (
@@ -599,7 +643,26 @@ export default function EventSubmissionPage() {
                 {form.descriptionBlocks.map((block, index) => (
                   <div key={block.id} className="min-w-0 rounded-xl border border-[#E4DCCF] bg-white p-3 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <select aria-label="Jenis blok deskripsi" value={block.type} onChange={(e) => updateBlock(block.id, { type: e.target.value as DescriptionBlock["type"] })} className="rounded-lg border border-[#E4DCCF] bg-[#F7F4EE] px-3 py-2 text-xs font-bold text-[#29374A]">
+                      <select
+                        aria-label="Jenis blok deskripsi"
+                        value={block.type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as DescriptionBlock["type"];
+                          const switchedImageMode = (block.type === "image") !== (nextType === "image");
+                          if (switchedImageMode) {
+                            updateBlock(block.id, { type: nextType, content: "" });
+                            setPendingDescriptionFiles((prev) => {
+                              if (!(block.id in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[block.id];
+                              return next;
+                            });
+                          } else {
+                            updateBlock(block.id, { type: nextType });
+                          }
+                        }}
+                        className="rounded-lg border border-[#E4DCCF] bg-[#F7F4EE] px-3 py-2 text-xs font-bold text-[#29374A]"
+                      >
                         <option value="paragraph">Paragraf</option>
                         <option value="heading1">Heading 1</option>
                         <option value="heading2">Heading 2</option>

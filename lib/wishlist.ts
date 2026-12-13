@@ -69,6 +69,7 @@ export function pruneWishlistIds(userId: string, removedIds: string[]): boolean 
  * Toggle bookmark/wishlist dengan persistensi database PostgreSQL
  */
 let wishlistWriteQueue = Promise.resolve();
+let pendingWishlistWrites = 0;
 
 export function toggleWishlist(userId: string, eventId: string): boolean {
   if (!userId || !eventId) return false;
@@ -81,17 +82,24 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
   writeWishlistIds(userId, nextIds);
 
   // Serialkan toggle agar response lama tidak menimpa perubahan wishlist berikutnya.
+  pendingWishlistWrites += 1;
   wishlistWriteQueue = wishlistWriteQueue
     .catch(() => undefined)
     .then(async () => {
       try {
         const res = await apiToggleWishlist(eventId);
-        if (res && Array.isArray(res.ids)) {
+        if (pendingWishlistWrites === 1 && res && Array.isArray(res.ids)) {
           writeWishlistIds(userId, res.ids);
         }
       } catch (err) {
         console.error("Gagal menyimpan wishlist ke database:", err);
-        writeWishlistIds(userId, ids);
+        const currentIds = readWishlistIds(userId);
+        const rolledBack = isSaved
+          ? (currentIds.includes(eventId) ? currentIds : [...currentIds, eventId])
+          : currentIds.filter((id) => id !== eventId);
+        writeWishlistIds(userId, rolledBack);
+      } finally {
+        pendingWishlistWrites = Math.max(0, pendingWishlistWrites - 1);
       }
     });
 

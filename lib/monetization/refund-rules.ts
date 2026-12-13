@@ -40,6 +40,9 @@ export function planRefund(input: RefundPlanInput): RefundPlan {
 
   const full = amount === remaining;
   const nextStatus: OrderStatus = full ? "refunded" : "partially_refunded";
+  if (orderStatus === "partially_refunded" && nextStatus === "partially_refunded") {
+    return { ok: true, amount, full, nextStatus };
+  }
   if (!canTransition(orderStatus, nextStatus)) {
     return {
       ok: false,

@@ -170,6 +170,7 @@ export async function activatePromotionForOrder(
   if (promo.status === "active") return { ok: true };
 
   await lockSlot(client, promo.type, promo.category);
+  await releaseStalePromotions(client);
 
   const event = (
     await client.query<PromotionEventRow>(
@@ -202,7 +203,14 @@ export async function activatePromotionForOrder(
 export interface PromotionOffer {
   event: { id: string; title: string; category: string; status: string };
   eligibility: PromotionEligibility;
-  current: { type: PromotionType; category: string | null; endsAt: string | null; status: string } | null;
+  current: {
+    type: PromotionType;
+    category: string | null;
+    endsAt: string | null;
+    status: string;
+    redirectUrl: string | null;
+    expiresAt: string | null;
+  } | null;
   options: {
     sku: string;
     type: PromotionType;
@@ -231,9 +239,13 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
     category: string | null;
     ends_at: Date | string | null;
     status: string;
+    provider_redirect_url: string | null;
+    expires_at: Date | string | null;
   }>(
-    `SELECT type, category, ends_at, status FROM event_promotions
-      WHERE event_id = $1 AND status IN ('reserved', 'active') LIMIT 1`,
+    `SELECT ep.type, ep.category, ep.ends_at, ep.status, o.provider_redirect_url, o.expires_at
+       FROM event_promotions ep
+       LEFT JOIN orders o ON o.id = ep.order_id
+      WHERE ep.event_id = $1 AND ep.status IN ('reserved', 'active') LIMIT 1`,
     [eventId]
   );
   const current = currentRow
@@ -242,6 +254,8 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
         category: currentRow.category,
         endsAt: currentRow.ends_at ? new Date(currentRow.ends_at).toISOString() : null,
         status: currentRow.status,
+        redirectUrl: currentRow.provider_redirect_url ?? null,
+        expiresAt: currentRow.expires_at ? new Date(currentRow.expires_at).toISOString() : null,
       }
     : null;
 

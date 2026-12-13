@@ -92,8 +92,15 @@ export interface SnapTransactionInput {
   grossAmount: number;
   itemName: string;
   expiresInMinutes: number;
+  startTime?: Date;
   customer: { name: string; email: string };
   finishUrl?: string;
+}
+
+function formatMidtransWib(date: Date): string {
+  const d = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} +0700`;
 }
 
 export interface SnapTransaction {
@@ -115,7 +122,11 @@ export async function createSnapTransaction(input: SnapTransactionInput): Promis
         { id: input.orderId.slice(0, 50), price: input.grossAmount, quantity: 1, name: input.itemName.slice(0, 50) },
       ],
       customer_details: { first_name: input.customer.name.slice(0, 50), email: input.customer.email },
-      expiry: { unit: "minutes", duration: input.expiresInMinutes },
+      expiry: {
+        ...(input.startTime ? { start_time: formatMidtransWib(input.startTime) } : {}),
+        unit: "minutes",
+        duration: input.expiresInMinutes,
+      },
       callbacks: input.finishUrl ? { finish: input.finishUrl } : undefined,
     }),
     cache: "no-store",

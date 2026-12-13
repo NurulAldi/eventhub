@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { getPool, query } from "@/lib/db";
+import { getPool } from "@/lib/db";
 import { transitionOrder } from "@/lib/monetization/orders";
 import { enqueuePaymentEmail, tryDeliverPaymentEmails } from "@/lib/monetization/payment-emails";
 import { isOrderStatus, type OrderStatus } from "@/lib/monetization/order-state";
@@ -97,39 +97,62 @@ export async function createRefundRequest(input: {
 }
 
 /** Tahap 2: kirim ke Midtrans. Refund baru final setelah provider mengonfirmasi. */
-export async function executeRefund(refundId: string, actorId: string): Promise<"confirmed" | "failed" | "unknown"> {
-  const refund = (
-    await query<RefundRow>("SELECT id, order_id, amount_idr, status, reason, revoke_benefit FROM refunds WHERE id = $1", [refundId])
-  )[0];
-  if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
-  if (refund.status !== "pending") throw new RefundError("Refund ini sudah diselesaikan.");
-
-  const result = await requestMidtransRefund({
-    orderId: refund.order_id,
-    amount: refund.amount_idr,
-    reason: refund.reason,
-    refundKey: refund.id, // idempotensi di sisi Midtrans
-  });
-
-  if (result.ok) {
-    await finalizeRefund(refund.id, actorId, result.refundId ?? refund.id, "api");
-    return "confirmed";
-  }
-  const ambiguous = result.message.includes("terputus");
-  await query(
-    `UPDATE refunds SET failure_reason = $2, status = CASE WHEN $3 THEN status ELSE 'failed' END WHERE id = $1`,
-    [refund.id, result.message.slice(0, 500), ambiguous]
-  );
-  const client = await getPool().connect();
+export async function executeRefund(
+  refundId: string,
+  actorId: string,
+  expectedOrderId?: string
+): Promise<"confirmed" | "failed" | "unknown"> {
+  const lockClient = await getPool().connect();
+  let locked = false;
   try {
-    await audit(client, refund.order_id, actorId, ambiguous ? "refund_unknown" : "refund_failed", {
+    const lockRes = await lockClient.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_lock(hashtext($1)) AS locked",
+      [refundId]
+    );
+    locked = Boolean(lockRes.rows[0]?.locked);
+    if (!locked) {
+      throw new RefundError("Refund ini sedang diproses oleh permintaan lain.", 409);
+    }
+
+    const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
+    const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
+    const refund = (
+      await lockClient.query<RefundRow>(
+        `SELECT id, order_id, amount_idr, status, reason, revoke_benefit FROM refunds ${whereClause}`,
+        params
+      )
+    ).rows[0];
+    if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
+    if (refund.status !== "pending") throw new RefundError("Refund ini sudah diselesaikan.");
+
+    const result = await requestMidtransRefund({
+      orderId: refund.order_id,
+      amount: refund.amount_idr,
+      reason: refund.reason,
+      refundKey: refund.id, // idempotensi di sisi Midtrans
+    });
+
+    if (result.ok) {
+      await finalizeRefund(refund.id, actorId, result.refundId ?? refund.id, "api", refund.order_id);
+      return "confirmed";
+    }
+    const ambiguous = result.message.includes("terputus");
+    await lockClient.query(
+      `UPDATE refunds SET failure_reason = $2, status = CASE WHEN $3 THEN status ELSE 'failed' END
+        WHERE id = $1 AND status = 'pending'`,
+      [refund.id, result.message.slice(0, 500), ambiguous]
+    );
+    await audit(lockClient, refund.order_id, actorId, ambiguous ? "refund_unknown" : "refund_failed", {
       refundId: refund.id,
       message: result.message,
     });
+    return ambiguous ? "unknown" : "failed";
   } finally {
-    client.release();
+    if (locked) {
+      await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [refundId]).catch(() => undefined);
+    }
+    lockClient.release();
   }
-  return ambiguous ? "unknown" : "failed";
 }
 
 /** Tandai refund dikonfirmasi (API sukses, atau admin memprosesnya manual di dashboard Midtrans). */
@@ -137,15 +160,18 @@ export async function finalizeRefund(
   refundId: string,
   actorId: string,
   providerRefundId: string,
-  method: "api" | "manual"
+  method: "api" | "manual",
+  expectedOrderId?: string
 ): Promise<void> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
+    const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
     const refund = (
       await client.query<RefundRow>(
-        "SELECT id, order_id, amount_idr, status, reason, revoke_benefit FROM refunds WHERE id = $1 FOR UPDATE",
-        [refundId]
+        `SELECT id, order_id, amount_idr, status, reason, revoke_benefit FROM refunds ${whereClause} FOR UPDATE`,
+        params
       )
     ).rows[0];
     if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
@@ -163,26 +189,44 @@ export async function finalizeRefund(
     ).rows[0];
     if (!order || !isOrderStatus(order.status)) throw new RefundError("Order tidak ditemukan.", 404);
 
-    const plan = planRefund({
-      orderStatus: order.status as OrderStatus,
-      orderAmount: order.amount_idr,
-      alreadyRefunded: await confirmedTotal(client, refund.order_id),
-      requested: refund.amount_idr,
-    });
-    if (!plan.ok) throw new RefundError(plan.error);
+    const alreadyConfirmed = await confirmedTotal(client, refund.order_id);
+    const remaining = order.amount_idr - alreadyConfirmed;
+    if (remaining <= 0) throw new RefundError("Order sudah direfund penuh.");
+    if (refund.amount_idr > remaining) {
+      throw new RefundError(`Nominal melebihi sisa yang dapat direfund (${remaining}).`);
+    }
+    const isFull = refund.amount_idr === remaining;
+    const expectedNextStatus: OrderStatus = isFull ? "refunded" : "partially_refunded";
+
+    let plan: { ok: true; amount: number; full: boolean; nextStatus: OrderStatus };
+    if (order.status === expectedNextStatus) {
+      // Webhook refund dari provider sudah mengubah status order lebih dulu.
+      plan = { ok: true, amount: refund.amount_idr, full: isFull, nextStatus: expectedNextStatus };
+    } else {
+      const planned = planRefund({
+        orderStatus: order.status as OrderStatus,
+        orderAmount: order.amount_idr,
+        alreadyRefunded: alreadyConfirmed,
+        requested: refund.amount_idr,
+      });
+      if (!planned.ok) throw new RefundError(planned.error);
+      plan = planned;
+    }
 
     await client.query(
       `UPDATE refunds SET status = 'confirmed', confirmed_at = CURRENT_TIMESTAMP,
               provider_refund_id = $2, method = $3, failure_reason = NULL WHERE id = $1`,
       [refund.id, providerRefundId.slice(0, 128), method]
     );
-    await transitionOrder(
-      client,
-      refund.order_id,
-      order.status as OrderStatus,
-      plan.nextStatus,
-      `Refund ${method === "api" ? "via Midtrans" : "manual"} dikonfirmasi`
-    );
+    if (order.status !== plan.nextStatus) {
+      await transitionOrder(
+        client,
+        refund.order_id,
+        order.status as OrderStatus,
+        plan.nextStatus,
+        `Refund ${method === "api" ? "via Midtrans" : "manual"} dikonfirmasi`
+      );
+    }
     if (plan.full) {
       await client.query("UPDATE orders SET needs_review = FALSE, review_reason = NULL WHERE id = $1", [refund.order_id]);
     }
@@ -230,12 +274,19 @@ export async function finalizeRefund(
   await tryDeliverPaymentEmails();
 }
 
-export async function rejectRefund(refundId: string, actorId: string, note: string): Promise<void> {
+export async function rejectRefund(
+  refundId: string,
+  actorId: string,
+  note: string,
+  expectedOrderId?: string
+): Promise<void> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
+    const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
     const refund = (
-      await client.query<RefundRow>("SELECT id, order_id, status FROM refunds WHERE id = $1 FOR UPDATE", [refundId])
+      await client.query<RefundRow>(`SELECT id, order_id, status FROM refunds ${whereClause} FOR UPDATE`, params)
     ).rows[0];
     if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
     if (refund.status === "confirmed") throw new RefundError("Refund sudah dikonfirmasi.");

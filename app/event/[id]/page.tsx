@@ -127,6 +127,7 @@ function EventDetailContent({ params }: Props) {
   const [registrationSuccess, setRegistrationSuccess] = useState(false);
   const [ticketCode, setTicketCode] = useState("");
   const [isRegistered, setIsRegistered] = useState(false);
+  const [isRegistering, setIsRegistering] = useState(false);
   const [registeredTicket, setRegisteredTicket] = useState<RegisteredEvent | null>(null);
   const [showTicketModal, setShowTicketModal] = useState(false);
   const [showAllRegistrationsModal, setShowAllRegistrationsModal] = useState(false);
@@ -138,6 +139,17 @@ function EventDetailContent({ params }: Props) {
       setIsLoading(true);
       setError(null);
       setNotFound(false);
+      setEvent(null);
+      setRelatedEvents([]);
+      setIsRegistered(false);
+      setRegisteredTicket(null);
+      setIsSaved(false);
+      setActiveTab("deskripsi");
+      setRegistrations([]);
+      setShowModal(false);
+      setRegistrationSuccess(false);
+      setShowTicketModal(false);
+      setShowAllRegistrationsModal(false);
 
       try {
         const fetchedEvent = await apiGetEventById(id);
@@ -189,13 +201,17 @@ function EventDetailContent({ params }: Props) {
             );
           }
         } catch {
-          const fallbackEvents = await apiGetEvents();
-          if (isMounted) {
-            setRelatedEvents(
-              fallbackEvents
-                .filter((e) => e.id !== fetchedEvent.id && e.eventType === fetchedEvent.eventType)
-                .slice(0, 3)
-            );
+          try {
+            const fallbackEvents = await apiGetEvents();
+            if (isMounted) {
+              setRelatedEvents(
+                fallbackEvents
+                  .filter((e) => e.id !== fetchedEvent.id && e.eventType === fetchedEvent.eventType)
+                  .slice(0, 3)
+              );
+            }
+          } catch {
+            if (isMounted) setRelatedEvents([]);
           }
         }
       } catch (err) {
@@ -289,6 +305,25 @@ function EventDetailContent({ params }: Props) {
     );
   }
 
+  if (error) {
+    return (
+      <div className="bg-gray-50 min-h-screen flex items-center justify-center">
+        <div className="text-center flex flex-col items-center gap-4 py-20 px-6">
+          <div className="w-16 h-16 rounded-full bg-red-100 text-red-600 flex items-center justify-center text-2xl font-bold">!</div>
+          <h1 className="text-xl font-bold text-gray-900">Gagal Memuat Detail Event</h1>
+          <p className="text-sm text-red-600 max-w-md">{error}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-5 py-2.5 bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 transition cursor-pointer"
+          >
+            Muat Ulang Halaman
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (notFound || !event) {
     return (
       <div className="bg-gray-50 min-h-screen flex items-center justify-center">
@@ -311,25 +346,6 @@ function EventDetailContent({ params }: Props) {
               Ke Beranda
             </Link>
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="bg-gray-50 min-h-screen flex items-center justify-center">
-        <div className="text-center flex flex-col items-center gap-4 py-20 px-6">
-          <div className="w-16 h-16 rounded-full bg-red-100 text-red-600 flex items-center justify-center text-2xl font-bold">!</div>
-          <h1 className="text-xl font-bold text-gray-900">Gagal Memuat Detail Event</h1>
-          <p className="text-sm text-red-600 max-w-md">{error}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-5 py-2.5 bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 transition cursor-pointer"
-          >
-            Muat Ulang Halaman
-          </button>
         </div>
       </div>
     );
@@ -361,13 +377,18 @@ function EventDetailContent({ params }: Props) {
       })
     : "Belum ditentukan";
 
+  const lifecycleStatus = getEventLifecycleStatus(event);
+  const executionStatus = lifecycleStatus.label;
+
   const registrationDeadlinePassed = Boolean(
     event.registrationDeadline &&
     /^\d{4}-\d{2}-\d{2}$/.test(event.registrationDeadline) &&
     new Date(`${event.registrationDeadline}T23:59:59`).getTime() < new Date().setHours(0, 0, 0, 0)
   );
   const isClosed = event.eventType !== "information" &&
-    (["completed", "cancelled", "rejected"].includes(event.status || "") || registrationDeadlinePassed);
+    (["completed", "cancelled", "rejected"].includes(event.status || "") ||
+      registrationDeadlinePassed ||
+      lifecycleStatus.isClosed);
   // Wishlist hanya untuk event yang tampil publik (aktif/terbit), sama seperti aturan server.
   const isBookmarkable = !event.status || ["active", "published"].includes(event.status);
   const popularityLabel = getPopularityLabel(event);
@@ -376,9 +397,6 @@ function EventDetailContent({ params }: Props) {
   const registered = event.registeredCount || 0;
   const isQuotaFull = quota > 0 && registered >= quota;
   const registrationPercentage = Math.min(100, Math.round((registered / quota) * 100));
-
-  const lifecycleStatus = getEventLifecycleStatus(event);
-  const executionStatus = lifecycleStatus.label;
 
   const handleOpenRegistration = () => {
     if (event.eventType === "information") return;
@@ -390,8 +408,10 @@ function EventDetailContent({ params }: Props) {
   };
 
   const handleConfirmRegistration = async () => {
+    if (isRegistering) return;
     if (event.eventType === "information") return;
     if (isClosed || isRegistered || isEventCreator || isAdmin) return;
+    setIsRegistering(true);
     try {
       const response = await apiRegisterEvent(event.id);
       const ticket: RegisteredEvent = response.ticket || {
@@ -417,6 +437,8 @@ function EventDetailContent({ params }: Props) {
       setRegistrationSuccess(true);
     } catch (registrationError) {
       alert(registrationError instanceof Error ? registrationError.message : "Pendaftaran event gagal.");
+    } finally {
+      setIsRegistering(false);
     }
   };
 
@@ -1295,10 +1317,11 @@ function EventDetailContent({ params }: Props) {
                   </button>
                   <button
                     type="button"
+                    disabled={isRegistering}
                     onClick={handleConfirmRegistration}
-                    className="flex-1 py-2.5 bg-blue-700 text-white rounded-lg text-sm font-bold hover:bg-blue-800 cursor-pointer transition"
+                    className="flex-1 py-2.5 bg-blue-700 text-white rounded-lg text-sm font-bold hover:bg-blue-800 cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Konfirmasi Sekarang
+                    {isRegistering ? "Memproses..." : "Konfirmasi Sekarang"}
                   </button>
                 </div>
               </>

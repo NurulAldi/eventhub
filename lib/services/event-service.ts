@@ -746,10 +746,11 @@ export async function updateEvent(
     date: eventData.date ?? existing.date,
     durationDays: eventData.durationDays ?? existing.durationDays,
     timeZone: eventData.timeZone ?? existing.timeZone ?? "Asia/Jakarta",
-    registrationDeadline: isInformation
-      ? undefined
-      : eventData.registrationDeadline ?? existing.registrationDeadline,
-    time: eventData.time ?? existing.time,
+    registrationDeadline:
+      isInformation || eventData.registrationDeadline === ""
+        ? undefined
+        : eventData.registrationDeadline ?? existing.registrationDeadline,
+    time: eventData.time === "" ? undefined : eventData.time ?? existing.time,
   };
   const scheduleValidation = validateEventInput(mergedSchedule, true);
   if (!scheduleValidation.valid) {
@@ -759,7 +760,8 @@ export async function updateEvent(
   const mergedData: Partial<CreateEventDTO> = {
     ...existing,
     ...eventData,
-    ...(isInformation ? { registrationDeadline: undefined } : {}),
+    ...(isInformation || eventData.registrationDeadline === "" ? { registrationDeadline: undefined } : {}),
+    ...(eventData.time === "" ? { time: undefined } : {}),
   };
   const validation = validateEventInput(mergedData, true);
   if (!validation.valid) {
@@ -952,6 +954,31 @@ export async function updateEvent(
   try {
     await client.query("BEGIN");
     transactionOpen = true;
+
+    const lockedRow = (
+      await client.query<{ registered_count: number; event_type: string; status: string }>(
+        "SELECT registered_count, event_type, status FROM events WHERE id = $1 FOR UPDATE",
+        [id]
+      )
+    ).rows[0];
+    if (!lockedRow) {
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return null;
+    }
+    const currentRegistered = Number(lockedRow.registered_count || 0);
+    if (isConvertingToInformation && currentRegistered > 0) {
+      throw new Error("Event yang sudah memiliki peserta terdaftar tidak dapat diubah menjadi tipe informasi.");
+    }
+    if (
+      !isInformation &&
+      eventData.quota !== undefined &&
+      Number(eventData.quota) > 0 &&
+      Number(eventData.quota) < currentRegistered
+    ) {
+      throw new Error(`Kuota tidak boleh lebih kecil dari jumlah peserta terdaftar (${currentRegistered}).`);
+    }
+
     const result = await client.query<DatabaseEventRow>(sql, params);
     updatedRow = result.rows[0];
     if (!updatedRow) {

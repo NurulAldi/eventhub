@@ -45,27 +45,29 @@ const formatDate = (iso: string) =>
   new Date(iso).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" });
 
 export default function LanggananPage() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, refreshUser } = useAuth();
   const [orders, setOrders] = useState<OrderView[]>([]);
   const [busySku, setBusySku] = useState<string | null>(null);
   const [message, setMessage] = useState("");
-  const [accessInfo, setAccessInfo] = useState(user?.postingAccess);
-  const effectiveAccessInfo = accessInfo ?? user?.postingAccess;
+  const effectiveAccessInfo = user?.postingAccess;
 
   const refresh = useCallback(async (sync = false) => {
-    const stored = sessionStorage.getItem("eventhub_last_order");
+    const urlOrderId =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("order_id") : null;
+    const stored = urlOrderId || sessionStorage.getItem("eventhub_last_order");
     if (sync && stored) {
       const res = await fetch(`/api/orders/${stored}?sync=1`, { cache: "no-store" });
       if (res.ok) {
         const { order } = await res.json();
         if (order.status !== "pending") sessionStorage.removeItem("eventhub_last_order");
-        const refreshed = await fetch("/api/auth/me", { cache: "no-store" }).then((r) => r.json());
-        setAccessInfo(refreshed.user?.postingAccess);
+      } else if (res.status === 404) {
+        sessionStorage.removeItem("eventhub_last_order");
       }
     }
+    await refreshUser();
     const list = await fetch("/api/orders", { cache: "no-store" });
     if (list.ok) setOrders((await list.json()).orders);
-  }, []);
+  }, [refreshUser]);
 
   useEffect(() => {
     if (user?.role === "user") void Promise.resolve().then(() => refresh(true)).catch(() => undefined);
@@ -164,7 +166,13 @@ export default function LanggananPage() {
                 <span className="flex items-center gap-3">
                   <span className="font-semibold">{STATUS_LABEL[order.status] ?? order.status}</span>
                   {order.redirectUrl && (
-                    <a href={order.redirectUrl} className="underline">Lanjutkan bayar</a>
+                    <a
+                      href={order.redirectUrl}
+                      onClick={() => sessionStorage.setItem("eventhub_last_order", order.id)}
+                      className="underline"
+                    >
+                      Lanjutkan bayar
+                    </a>
                   )}
                 </span>
               </li>

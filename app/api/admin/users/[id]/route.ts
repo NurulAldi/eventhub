@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
-import { query, queryOne } from "@/lib/db";
+import { getPool, queryOne } from "@/lib/db";
 import type { AdminUser } from "@/types";
 
 type RouteContext = {
@@ -138,14 +138,27 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    // Putuskan relasi created_by pada event agar foreign key tidak menyebabkan error
-    await query("UPDATE events SET created_by = NULL WHERE created_by = $1", [id]);
+    const client = await getPool().connect();
+    let deleted: { id: string } | undefined;
+    try {
+      await client.query("BEGIN");
+      // Putuskan relasi created_by pada event agar foreign key tidak menyebabkan error
+      await client.query("UPDATE events SET created_by = NULL WHERE created_by = $1", [id]);
 
-    // Hapus akun user
-    const deleted = await queryOne<{ id: string }>(
-      "DELETE FROM users WHERE id = $1 AND role = 'user' RETURNING id",
-      [id]
-    );
+      // Hapus akun user
+      deleted = (
+        await client.query<{ id: string }>(
+          "DELETE FROM users WHERE id = $1 AND role = 'user' RETURNING id",
+          [id]
+        )
+      ).rows[0];
+      await client.query("COMMIT");
+    } catch (txError) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw txError;
+    } finally {
+      client.release();
+    }
 
     if (!deleted) {
       return NextResponse.json({ error: "Gagal menghapus pengguna dari database." }, { status: 500 });
@@ -157,6 +170,12 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
     const authError = authErrorResponse(error);
     if (authError) {
       return NextResponse.json({ error: authError.error }, { status: authError.status });
+    }
+    if ((error as { code?: string })?.code === "23503") {
+      return NextResponse.json(
+        { error: "Pengguna tidak dapat dihapus karena masih memiliki riwayat transaksi atau akses posting." },
+        { status: 409 }
+      );
     }
     return NextResponse.json({ error: "Gagal menghapus pengguna." }, { status: 500 });
   }

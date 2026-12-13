@@ -60,7 +60,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     switch (action) {
       case "refund": {
         const amount = body.amountIdr;
-        if (amount != null && (!Number.isInteger(amount) || amount < 1)) {
+        if (amount !== undefined && (!Number.isInteger(amount) || amount < 1)) {
           return NextResponse.json({ error: "Nominal refund tidak valid." }, { status: 400 });
         }
         const refundId = await createRefundRequest({
@@ -70,24 +70,24 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
           reason: text(body.reason),
           revokeBenefit: body.revokeBenefit === true,
         });
-        const outcome = await executeRefund(refundId, admin.id);
+        const outcome = await executeRefund(refundId, admin.id, id);
         return NextResponse.json({ refundId, outcome });
       }
       case "retry_refund": {
         if (!isUuid(body.refundId)) return NextResponse.json({ error: "refundId tidak valid." }, { status: 400 });
-        return NextResponse.json({ outcome: await executeRefund(body.refundId, admin.id) });
+        return NextResponse.json({ outcome: await executeRefund(body.refundId, admin.id, id) });
       }
       case "confirm_manual_refund": {
         const ref = text(body.providerRef, 128).trim();
         if (!isUuid(body.refundId) || ref.length < 3) {
           return NextResponse.json({ error: "refundId dan referensi provider wajib diisi." }, { status: 400 });
         }
-        await finalizeRefund(body.refundId, admin.id, ref, "manual");
+        await finalizeRefund(body.refundId, admin.id, ref, "manual", id);
         return NextResponse.json({ ok: true });
       }
       case "reject_refund": {
         if (!isUuid(body.refundId)) return NextResponse.json({ error: "refundId tidak valid." }, { status: 400 });
-        await rejectRefund(body.refundId, admin.id, text(body.note));
+        await rejectRefund(body.refundId, admin.id, text(body.note), id);
         return NextResponse.json({ ok: true });
       }
       case "resolve_review": {
