@@ -14,7 +14,7 @@ import { isEventInWishlist, pruneWishlistIds, subscribeToWishlist, toggleWishlis
 import { getPopularityLabel } from "@/lib/event-popularity";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
 import { isHttpUrl } from "@/lib/http-url";
-import { addRegisteredTicket, getRegisteredTickets, isEventRegistered, removeRegisteredTickets, subscribeToTickets } from "@/lib/tickets";
+import { addRegisteredTicket, getRegisteredTickets, isEventRegistered, removeRegisteredTickets, saveRegisteredTickets, subscribeToTickets } from "@/lib/tickets";
 const EventLocationPreview = dynamic(() => import("@/components/EventLocationPreview"), { ssr: false });
 
 type Props = {
@@ -176,17 +176,19 @@ function EventDetailContent({ params }: Props) {
               setIsRegistered(true);
               setRegisteredTicket(found);
             } else {
-              apiGetUserRegistrations()
-                .then((serverTickets) => {
-                  if (isMounted) {
-                    const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
-                    if (sFound) {
-                      setIsRegistered(true);
-                      setRegisteredTicket(sFound);
-                    }
+              try {
+                const serverTickets = await apiGetUserRegistrations();
+                if (isMounted) {
+                  saveRegisteredTickets(user.id, serverTickets, { notify: false });
+                  const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
+                  if (sFound) {
+                    setIsRegistered(true);
+                    setRegisteredTicket(sFound);
                   }
-                })
-                .catch(() => {});
+                }
+              } catch {
+                // Abaikan jika gagal memuat tiket dari server; state lokal tetap dipakai.
+              }
             }
           }
         }
@@ -351,8 +353,8 @@ function EventDetailContent({ params }: Props) {
     );
   }
 
-  const formattedDate = new Date(event.date).toLocaleDateString("id-ID", {
-    weekday: "long", day: "numeric", month: "long", year: "numeric",
+  const formattedDate = new Date(`${event.date}T00:00:00Z`).toLocaleDateString("id-ID", {
+    weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
   });
 
   // Durasi pelaksanaan: tampilkan jumlah hari dan tanggal selesai jika lebih dari 1 hari.
@@ -389,7 +391,7 @@ function EventDetailContent({ params }: Props) {
     (["completed", "cancelled", "rejected"].includes(event.status || "") ||
       registrationDeadlinePassed ||
       lifecycleStatus.isClosed);
-  // Wishlist hanya untuk event yang tampil publik (aktif/terbit), sama seperti aturan server.
+  const isVerified = ["active", "published"].includes(event.status || "") && !isClosed;
   const isBookmarkable = !event.status || ["active", "published"].includes(event.status);
   const popularityLabel = getPopularityLabel(event);
 
@@ -540,7 +542,7 @@ function EventDetailContent({ params }: Props) {
             {/* Badges Baris Atas */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
-                {!isClosed && (
+                {isVerified && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
                     <svg className="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 20 20">
                       <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />

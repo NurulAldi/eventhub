@@ -14,7 +14,13 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { RegisteredEvent, Event } from "@/types";
-import { getWishlistIds, subscribeToWishlist, toggleWishlist, writeWishlistIds } from "@/lib/wishlist";
+import {
+  getWishlistIds,
+  subscribeToWishlist,
+  subscribeToWishlistError,
+  toggleWishlist,
+  writeWishlistIds,
+} from "@/lib/wishlist";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
 import {
   effectiveArchiveExpiresAt,
@@ -70,8 +76,9 @@ export default function ProfilePage() {
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
-  const profileLoadInFlight = useRef(false);
-  const profileRefreshPending = useRef(false);
+  const [wishlistError, setWishlistError] = useState<string | null>(null);
+  const savedEventsCacheRef = useRef<Map<string, Event>>(new Map());
+  const editCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isAuthLoading && !authUser) router.replace("/login");
@@ -95,6 +102,7 @@ export default function ProfilePage() {
         );
 
         if (serverEvents.size > 0) {
+          serverEvents.forEach((evt, id) => savedEventsCacheRef.current.set(id, evt));
           setSavedEvents(
             wishlistRes.ids
               .map((eventId) => serverEvents.get(eventId))
@@ -115,6 +123,7 @@ export default function ProfilePage() {
         );
 
         if (isMounted) {
+          serverEvents.forEach((evt, id) => savedEventsCacheRef.current.set(id, evt));
           setSavedEvents(
             wishlistRes.ids
               .map((eventId) => serverEvents.get(eventId))
@@ -159,13 +168,26 @@ export default function ProfilePage() {
     })();
     const unsubscribeWishlist = subscribeToWishlist(() => {
       if (!isMounted) return;
-      const latestIds = new Set(getWishlistIds(userId));
-      setSavedEvents((prev) => prev.filter((event) => latestIds.has(event.id)));
+      const latestIds = getWishlistIds(userId);
+      setSavedEvents((prev) => {
+        prev.forEach((event) => savedEventsCacheRef.current.set(event.id, event));
+        return latestIds
+          .map((id) => savedEventsCacheRef.current.get(id))
+          .filter((event): event is Event => event !== undefined);
+      });
+    });
+    const unsubscribeWishlistError = subscribeToWishlistError((message) => {
+      if (isMounted) setWishlistError(message);
     });
 
     return () => {
       isMounted = false;
       unsubscribeWishlist();
+      unsubscribeWishlistError();
+      if (editCloseTimerRef.current !== null) {
+        window.clearTimeout(editCloseTimerRef.current);
+        editCloseTimerRef.current = null;
+      }
     };
   }, [authUser, isAuthLoading]);
 
@@ -174,22 +196,42 @@ export default function ProfilePage() {
     if (isAuthLoading || !authenticatedUser) return;
     let isMounted = true;
     const userId = authenticatedUser.id;
+    const userName = authenticatedUser.name || "";
+
+    function withTimeout<T>(promise: Promise<T>, timeoutMs = 8000): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        const timerId = window.setTimeout(() => {
+          reject(new Error("Permintaan data profil terlalu lama."));
+        }, timeoutMs);
+        promise.then(
+          (val) => {
+            window.clearTimeout(timerId);
+            resolve(val);
+          },
+          (err) => {
+            window.clearTimeout(timerId);
+            reject(err);
+          }
+        );
+      });
+    }
+
+    async function loadNotificationPrefs() {
+      try {
+        const prefs = await withTimeout(apiGetNotificationPreferences());
+        if (prefs && isMounted) {
+          setNotificationPrefs({
+            reminderEvent: prefs.reminderEvent,
+            updateEvent: prefs.updateEvent,
+            generalInfo: prefs.generalInfo,
+          });
+        }
+      } catch (err) {
+        console.error("Gagal memuat preferensi notifikasi:", err);
+      }
+    }
+
     async function loadProfileEvents() {
-      if (profileLoadInFlight.current) {
-        profileRefreshPending.current = true;
-        return;
-      }
-      profileLoadInFlight.current = true;
-
-      function withTimeout<T>(promise: Promise<T>, timeoutMs = 8000): Promise<T> {
-        return Promise.race([
-          promise,
-          new Promise<T>((_, reject) => {
-            window.setTimeout(() => reject(new Error("Permintaan data profil terlalu lama.")), timeoutMs);
-          }),
-        ]);
-      }
-
       try {
         const storedTickets = getRegisteredTickets(userId);
         if (isMounted) {
@@ -197,12 +239,12 @@ export default function ProfilePage() {
           setIsProfileLoading(false);
         }
 
-
         // Ambil tiket resmi dari PostgreSQL
         const serverTickets = await withTimeout(apiGetUserRegistrations()).catch(() => getRegisteredTickets(userId));
+        if (!isMounted) return;
         const tickets = serverTickets;
 
-        const ticketEvents = await Promise.all(
+        const ticketResults = await Promise.allSettled(
           tickets.map(async (ticket) => {
             try {
               return await withTimeout(apiGetEventById(ticket.eventId));
@@ -212,8 +254,13 @@ export default function ProfilePage() {
             }
           })
         );
-        const validTicketEntries = ticketEvents
-          .map((event, index) => ({ event, ticket: tickets[index] }))
+        if (!isMounted) return;
+
+        const validTicketEntries = ticketResults
+          .map((result, index) => ({
+            event: result.status === "fulfilled" ? result.value : null,
+            ticket: tickets[index],
+          }))
           .filter((entry): entry is { event: Event; ticket: RegisteredEvent } => entry.event !== null);
 
         // Hapus tiket jika event diselenggarakan oleh pengguna itu sendiri
@@ -221,7 +268,7 @@ export default function ProfilePage() {
           .filter(
             ({ event }) =>
               event.createdBy === userId ||
-              (!event.createdBy && event.organizer.trim().toLowerCase() === (authenticatedUser?.name || "").trim().toLowerCase())
+              (!event.createdBy && event.organizer.trim().toLowerCase() === userName.trim().toLowerCase())
           )
           .map(({ ticket }) => ticket.eventId);
 
@@ -242,48 +289,51 @@ export default function ProfilePage() {
             )
           );
         }
-
-        // Ambil preferensi notifikasi dari PostgreSQL
-        const prefs = await withTimeout(apiGetNotificationPreferences()).catch(() => null);
-        if (prefs && isMounted) {
-          setNotificationPrefs({
-            reminderEvent: prefs.reminderEvent,
-            updateEvent: prefs.updateEvent,
-            generalInfo: prefs.generalInfo,
-          });
-        }
-
       } catch (err) {
         console.error("Gagal memuat data profil:", err);
       } finally {
-        profileLoadInFlight.current = false;
         if (isMounted) setIsProfileLoading(false);
-
-        if (profileRefreshPending.current && isMounted) {
-          profileRefreshPending.current = false;
-          window.setTimeout(() => void loadProfileEvents(), 100);
-        }
       }
     }
 
-    loadProfileEvents();
+    void loadProfileEvents();
+    void loadNotificationPrefs();
     const unsubscribeTickets = subscribeToTickets(() => {
-      void loadProfileEvents();
+      if (isMounted) void loadProfileEvents();
     });
     return () => {
       isMounted = false;
       unsubscribeTickets();
     };
-  }, [authUser, isAuthLoading]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id, isAuthLoading]);
 
   const handleTogglePref = async (key: "reminderEvent" | "updateEvent" | "generalInfo") => {
     const nextVal = !notificationPrefs[key];
-    setNotificationPrefs((prev) => ({ ...prev, [key]: nextVal }));
+    setNotificationPrefs((prev) => {
+      const updated = { ...prev, [key]: nextVal };
+      if (authUser?.id && typeof window !== "undefined") {
+        localStorage.setItem(
+          `eventhub_notification_prefs_${authUser.id}`,
+          JSON.stringify({ reminderEvent: updated.reminderEvent, updateEvent: updated.updateEvent })
+        );
+      }
+      return updated;
+    });
     try {
       await apiUpdateNotificationPreferences({ [key]: nextVal });
     } catch (err) {
       console.error("Gagal memperbarui preferensi notifikasi:", err);
-      setNotificationPrefs((prev) => ({ ...prev, [key]: !nextVal }));
+      setNotificationPrefs((prev) => {
+        const reverted = { ...prev, [key]: !nextVal };
+        if (authUser?.id && typeof window !== "undefined") {
+          localStorage.setItem(
+            `eventhub_notification_prefs_${authUser.id}`,
+            JSON.stringify({ reminderEvent: reverted.reminderEvent, updateEvent: reverted.updateEvent })
+          );
+        }
+        return reverted;
+      });
     }
   };
 
@@ -317,8 +367,20 @@ export default function ProfilePage() {
     cancelled: "bg-rose-100 text-rose-800",
   };
 
+  const closeEditModal = () => {
+    if (editCloseTimerRef.current !== null) {
+      window.clearTimeout(editCloseTimerRef.current);
+      editCloseTimerRef.current = null;
+    }
+    setIsEditModalOpen(false);
+  };
+
   const openEditModal = () => {
     if (!authUser) return;
+    if (editCloseTimerRef.current !== null) {
+      window.clearTimeout(editCloseTimerRef.current);
+      editCloseTimerRef.current = null;
+    }
     setEditName(authUser.name || "");
     setEditEmail(authUser.email || "");
     setEditUniversity(authUser.university || "");
@@ -408,10 +470,16 @@ export default function ProfilePage() {
           ? `Profil diperbarui. Tautan verifikasi telah dikirim ke ${editEmail.trim()}; email akun akan berubah setelah diverifikasi.`
           : "Profil berhasil diperbarui!"
       );
-      setTimeout(() => {
-        setProfileSuccess(null);
-        setIsEditModalOpen(false);
-      }, 1000);
+      if (!emailChanged) {
+        if (editCloseTimerRef.current !== null) {
+          window.clearTimeout(editCloseTimerRef.current);
+        }
+        editCloseTimerRef.current = window.setTimeout(() => {
+          editCloseTimerRef.current = null;
+          setProfileSuccess(null);
+          setIsEditModalOpen(false);
+        }, 1000);
+      }
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : "Gagal menyimpan perubahan profil.");
     } finally {
@@ -756,7 +824,9 @@ export default function ProfilePage() {
               {registeredEvents.map((ticket) => (
                 (() => {
                   const eventStatus = registeredEventStatuses[ticket.eventId];
-                  const isClosed = eventStatus === "completed" || eventStatus === "cancelled";
+                  const isCancelled = eventStatus === "cancelled";
+                  const isCompleted = eventStatus === "completed";
+                  const isClosed = isCancelled || isCompleted;
                   return (
                 <div
                   key={ticket.ticketId}
@@ -768,9 +838,17 @@ export default function ProfilePage() {
                         {ticket.category}
                       </span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                        isClosed ? "bg-[#EAE2D4] text-[#29374A]" : "bg-emerald-100 text-emerald-800"
+                        isCancelled
+                          ? "bg-rose-100 text-rose-800"
+                          : isCompleted
+                            ? "bg-[#EAE2D4] text-[#29374A]"
+                            : "bg-emerald-100 text-emerald-800"
                       }`}>
-                        {isClosed ? "Event Selesai" : `Anda sudah terdaftar`}
+                        {isCancelled
+                          ? "Event Dibatalkan"
+                          : isCompleted
+                            ? "Event Selesai"
+                            : "Anda sudah terdaftar"}
                       </span>
                     </div>
 
@@ -812,6 +890,11 @@ export default function ProfilePage() {
           {/* Tab 2: Event Disimpan (Wishlist) */}
           {activeTab === "saved" && (
             <div className="p-6 flex flex-col gap-4">
+              {wishlistError && (
+                <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700">
+                  {wishlistError}
+                </div>
+              )}
               {savedEvents.map((evt) => {
                 const lifecycle = getEventLifecycleStatus(evt);
 
@@ -855,7 +938,10 @@ export default function ProfilePage() {
                     </Link>
                     <button
                       type="button"
-                      onClick={() => { if (authUser?.id) toggleWishlist(authUser.id, evt.id); }}
+                      onClick={() => {
+                        setWishlistError(null);
+                        if (authUser?.id) toggleWishlist(authUser.id, evt.id);
+                      }}
                       className="px-3 py-2 border border-[#E4DCCF] text-[#29374A] font-semibold text-xs rounded-md hover:bg-[#F7F4EE] transition"
                     >
                       Hapus
@@ -1031,7 +1117,7 @@ export default function ProfilePage() {
               </div>
               <button
                 type="button"
-                onClick={() => setIsEditModalOpen(false)}
+                onClick={closeEditModal}
                 className="text-[#92959C] hover:text-[#29374A] cursor-pointer text-sm font-bold p-1"
                 aria-label="Tutup modal edit profil"
               >
@@ -1146,7 +1232,7 @@ export default function ProfilePage() {
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4DCCF]">
                 <button
                   type="button"
-                  onClick={() => setIsEditModalOpen(false)}
+                  onClick={closeEditModal}
                   disabled={isSavingProfile}
                   className="px-4 py-2 bg-[#FFFCF6] border border-[#E4DCCF] text-[#6F7580] hover:text-[#29374A] rounded-md font-semibold text-xs transition cursor-pointer"
                 >

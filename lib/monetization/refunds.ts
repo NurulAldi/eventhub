@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { getPool } from "@/lib/db";
+import { rebaseFutureWindows } from "@/lib/monetization/entitlement-window";
 import { transitionOrder } from "@/lib/monetization/orders";
 import { enqueuePaymentEmail, tryDeliverPaymentEmails } from "@/lib/monetization/payment-emails";
 import { isOrderStatus, type OrderStatus } from "@/lib/monetization/order-state";
@@ -71,6 +72,7 @@ export async function createRefundRequest(input: {
       orderAmount: order.amount_idr,
       alreadyRefunded: await confirmedTotal(client, input.orderId),
       requested: input.amountIdr ?? null,
+      allowOutOfBandRefunded: true,
     });
     if (!plan.ok) throw new RefundError(plan.error);
 
@@ -96,12 +98,10 @@ export async function createRefundRequest(input: {
   }
 }
 
-/** Tahap 2: kirim ke Midtrans. Refund baru final setelah provider mengonfirmasi. */
-export async function executeRefund(
+async function withRefundAdvisoryLock<T>(
   refundId: string,
-  actorId: string,
-  expectedOrderId?: string
-): Promise<"confirmed" | "failed" | "unknown"> {
+  fn: (lockClient: PoolClient) => Promise<T>
+): Promise<T> {
   const lockClient = await getPool().connect();
   let locked = false;
   try {
@@ -113,7 +113,22 @@ export async function executeRefund(
     if (!locked) {
       throw new RefundError("Refund ini sedang diproses oleh permintaan lain.", 409);
     }
+    return await fn(lockClient);
+  } finally {
+    if (locked) {
+      await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [refundId]).catch(() => undefined);
+    }
+    lockClient.release();
+  }
+}
 
+/** Tahap 2: kirim ke Midtrans. Refund baru final setelah provider mengonfirmasi. */
+export async function executeRefund(
+  refundId: string,
+  actorId: string,
+  expectedOrderId?: string
+): Promise<"confirmed" | "failed" | "unknown"> {
+  return withRefundAdvisoryLock(refundId, async (lockClient) => {
     const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
     const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
     const refund = (
@@ -133,10 +148,10 @@ export async function executeRefund(
     });
 
     if (result.ok) {
-      await finalizeRefund(refund.id, actorId, result.refundId ?? refund.id, "api", refund.order_id);
+      await finalizeRefundLocked(refund.id, actorId, result.refundId ?? refund.id, "api", refund.order_id);
       return "confirmed";
     }
-    const ambiguous = result.message.includes("terputus");
+    const ambiguous = Boolean(result.ambiguous) || result.message.includes("terputus");
     await lockClient.query(
       `UPDATE refunds SET failure_reason = $2, status = CASE WHEN $3 THEN status ELSE 'failed' END
         WHERE id = $1 AND status = 'pending'`,
@@ -147,16 +162,23 @@ export async function executeRefund(
       message: result.message,
     });
     return ambiguous ? "unknown" : "failed";
-  } finally {
-    if (locked) {
-      await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [refundId]).catch(() => undefined);
-    }
-    lockClient.release();
-  }
+  });
 }
 
 /** Tandai refund dikonfirmasi (API sukses, atau admin memprosesnya manual di dashboard Midtrans). */
 export async function finalizeRefund(
+  refundId: string,
+  actorId: string,
+  providerRefundId: string,
+  method: "api" | "manual",
+  expectedOrderId?: string
+): Promise<void> {
+  await withRefundAdvisoryLock(refundId, () =>
+    finalizeRefundLocked(refundId, actorId, providerRefundId, method, expectedOrderId)
+  );
+}
+
+async function finalizeRefundLocked(
   refundId: string,
   actorId: string,
   providerRefundId: string,
@@ -208,6 +230,7 @@ export async function finalizeRefund(
         orderAmount: order.amount_idr,
         alreadyRefunded: alreadyConfirmed,
         requested: refund.amount_idr,
+        allowOutOfBandRefunded: true,
       });
       if (!planned.ok) throw new RefundError(planned.error);
       plan = planned;
@@ -234,6 +257,7 @@ export async function finalizeRefund(
     if (refund.revoke_benefit && plan.full) {
       const kind = order.product_snapshot.kind;
       if (kind === "posting_access") {
+        await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [order.user_id]);
         const revoked = await client.query<{ id: string }>(
           `UPDATE posting_entitlements SET revoked_at = CURRENT_TIMESTAMP, revoked_by = $2
             WHERE order_id = $1 AND revoked_at IS NULL RETURNING id`,
@@ -245,6 +269,36 @@ export async function finalizeRefund(
              VALUES ($1, $2, $3, 'revoke', $4::jsonb)`,
             [order.user_id, revoked.rows[0].id, actorId, JSON.stringify({ reason: "refund", orderId: refund.order_id })]
           );
+
+          const now = new Date();
+          const remainingRows = await client.query<{
+            id: string;
+            starts_at: Date | string;
+            expires_at: Date | string;
+          }>(
+            `SELECT id, starts_at, expires_at
+               FROM posting_entitlements
+              WHERE user_id = $1
+                AND revoked_at IS NULL
+                AND expires_at > $2
+              ORDER BY starts_at ASC, expires_at ASC
+              FOR UPDATE`,
+            [order.user_id, now]
+          );
+          const rebased = rebaseFutureWindows(
+            remainingRows.rows.map((r) => ({
+              id: r.id,
+              startsAt: new Date(r.starts_at),
+              expiresAt: new Date(r.expires_at),
+            })),
+            now
+          );
+          for (const u of rebased) {
+            await client.query(
+              `UPDATE posting_entitlements SET starts_at = $2, expires_at = $3 WHERE id = $1`,
+              [u.id, u.startsAt, u.expiresAt]
+            );
+          }
         }
       } else if (kind === "category_pin" || kind === "featured") {
         await client.query(
@@ -263,7 +317,10 @@ export async function finalizeRefund(
       providerRefundId,
       benefitRevoked: refund.revoke_benefit && plan.full,
     });
-    await enqueuePaymentEmail(client, refund.order_id, "refund_confirmed", { refundAmountIdr: refund.amount_idr });
+    await enqueuePaymentEmail(client, refund.order_id, "refund_confirmed", {
+      refundAmountIdr: refund.amount_idr,
+      refundId: refund.id,
+    });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -280,25 +337,27 @@ export async function rejectRefund(
   note: string,
   expectedOrderId?: string
 ): Promise<void> {
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
-    const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
-    const refund = (
-      await client.query<RefundRow>(`SELECT id, order_id, status FROM refunds ${whereClause} FOR UPDATE`, params)
-    ).rows[0];
-    if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
-    if (refund.status === "confirmed") throw new RefundError("Refund sudah dikonfirmasi.");
-    await client.query("UPDATE refunds SET status = 'rejected', failure_reason = $2 WHERE id = $1", [refundId, note.slice(0, 500)]);
-    await audit(client, refund.order_id, actorId, "refund_rejected", { refundId, note });
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
+  await withRefundAdvisoryLock(refundId, async () => {
+    const client = await getPool().connect();
+    try {
+      await client.query("BEGIN");
+      const whereClause = expectedOrderId ? "WHERE id = $1 AND order_id = $2" : "WHERE id = $1";
+      const params = expectedOrderId ? [refundId, expectedOrderId] : [refundId];
+      const refund = (
+        await client.query<RefundRow>(`SELECT id, order_id, status FROM refunds ${whereClause} FOR UPDATE`, params)
+      ).rows[0];
+      if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
+      if (refund.status === "confirmed") throw new RefundError("Refund sudah dikonfirmasi.");
+      await client.query("UPDATE refunds SET status = 'rejected', failure_reason = $2 WHERE id = $1", [refundId, note.slice(0, 500)]);
+      await audit(client, refund.order_id, actorId, "refund_rejected", { refundId, note });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
 }
 
 export async function resolveReview(orderId: string, actorId: string, note: string): Promise<void> {

@@ -180,22 +180,34 @@ export async function activatePromotionForOrder(
   ).rows[0];
   if (!event) return { ok: false, reason: "Event tidak ditemukan." };
 
+  const targetCategory = promo.type === "pin" ? event.category : promo.category;
+  if (
+    promo.type === "pin" &&
+    (promo.category ?? "").toLowerCase() !== event.category.toLowerCase()
+  ) {
+    await lockSlot(client, promo.type, targetCategory);
+    await releaseStalePromotions(client);
+  }
+
   const eligibility = getPromotionEligibility(toPromotable(event), promo.duration_days, paidAt);
   if (!eligibility.eligible) return { ok: false, reason: eligibility.message ?? "Event tidak layak." };
   if (await eventHasPlacement(client, event.id, orderId)) {
     return { ok: false, reason: "Event sudah memiliki promosi lain." };
   }
-  if (!hasCapacity(await countOccupied(client, promo.type, promo.category, orderId))) {
+  if (!hasCapacity(await countOccupied(client, promo.type, targetCategory, orderId))) {
     return { ok: false, reason: "Slot promosi sudah penuh saat pembayaran diterima." };
   }
 
   await client.query(
     `UPDATE event_promotions
-        SET status = 'active', starts_at = $2::timestamptz,
+        SET status = 'active',
+            category = $4,
+            starts_at = $2::timestamptz,
             ends_at = $2::timestamptz + ($3 * INTERVAL '1 day'),
-            reserved_until = NULL, updated_at = CURRENT_TIMESTAMP
+            reserved_until = NULL,
+            updated_at = CURRENT_TIMESTAMP
       WHERE id = $1`,
-    [promo.id, paidAt, promo.duration_days]
+    [promo.id, paidAt, promo.duration_days, targetCategory]
   );
   return { ok: true };
 }

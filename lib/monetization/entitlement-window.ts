@@ -77,3 +77,45 @@ export function resolveActiveExpiry(windows: GrantWindow[], now: Date): Date | n
   }
   return activeEndMs === null ? null : new Date(activeEndMs);
 }
+
+export interface RebasableWindow extends GrantWindow {
+  id: string;
+}
+
+/**
+ * Setelah satu atau lebih entitlement dicabut pada `now`, geser mundur jendela
+ * entitlement masa depan (`startsAt > now`) agar langsung menyambung dari
+ * `GREATEST(now, previousActiveExpiry)` tanpa menghilangkan durasi aslinya.
+ */
+export function rebaseFutureWindows(
+  remainingWindows: RebasableWindow[],
+  now: Date
+): RebasableWindow[] {
+  const nowMs = now.getTime();
+  const active = remainingWindows.filter((w) => w.expiresAt.getTime() > nowMs);
+  const started = active.filter((w) => w.startsAt.getTime() <= nowMs);
+  const future = active
+    .filter((w) => w.startsAt.getTime() > nowMs)
+    .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime() || a.expiresAt.getTime() - b.expiresAt.getTime());
+
+  let cursorMs = resolveActiveExpiry(started, now)?.getTime() ?? nowMs;
+  const updates: RebasableWindow[] = [];
+
+  for (const w of future) {
+    const startMs = w.startsAt.getTime();
+    const endMs = w.expiresAt.getTime();
+    const durationMs = endMs - startMs;
+    if (durationMs <= 0) continue;
+
+    if (startMs > cursorMs) {
+      const newStartsAt = new Date(cursorMs);
+      const newExpiresAt = new Date(cursorMs + durationMs);
+      updates.push({ id: w.id, startsAt: newStartsAt, expiresAt: newExpiresAt });
+      cursorMs = newExpiresAt.getTime();
+    } else if (endMs > cursorMs) {
+      cursorMs = endMs;
+    }
+  }
+
+  return updates;
+}

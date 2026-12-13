@@ -96,6 +96,9 @@ test("refund & chargeback ditandai review dan tidak otomatis mencabut manfaat", 
   assert.ok(refund.needsReview);
   assert.equal(decide("paid", "chargeback").target, "disputed");
   assert.equal(decide("pending", "refund").target, null);
+  const secondPartial = decide("partially_refunded", "partial_refund");
+  assert.equal(secondPartial.target, null);
+  assert.ok(secondPartial.needsReview);
 });
 
 test("status provider tidak dikenal ditandai review", () => {

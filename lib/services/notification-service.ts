@@ -259,8 +259,11 @@ export async function syncUserNotifications(
         );
       }
 
+      const trigger = prefs.eventReminders?.[event.id];
+      const triggerDays = trigger === "7d" ? 7 : trigger === "3d" ? 3 : trigger === "1d" ? 1 : null;
+
       // 2. Notifikasi reminder event tersimpan / didaftarkan (kategori reminder event)
-      if (prefs.reminderEvent && isInterested && event.status !== "cancelled" && event.status !== "rejected") {
+      if (prefs.reminderEvent && (isInterested || triggerDays !== null) && event.status !== "cancelled" && event.status !== "rejected") {
         const deadlineDays = getCalendarDaysDiff(event.registrationDeadline);
         const eventDays = getCalendarDaysDiff(event.date);
 
@@ -307,6 +310,23 @@ export async function syncUserNotifications(
               notifId,
               userId,
               `Event ${event.title} berlangsung hari ini! Selamat mengikuti acara.`,
+              `/event/${event.id}`,
+            ]
+          );
+        }
+
+        // D. Pengingat kustom per-event (7d / 3d; 1d sudah ditangani oleh H-1 di atas)
+        if (triggerDays !== null && triggerDays > 1 && eventDays === triggerDays) {
+          const notifId = `reminder-custom-${trigger}-${event.id}-${event.date}`;
+          await query(
+            `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
+             VALUES ($1, $2, 'user', $3, $4, $5, FALSE)
+             ON CONFLICT (user_id, id) DO NOTHING`,
+            [
+              notifId,
+              userId,
+              `Pengingat Event H-${triggerDays}`,
+              `Event ${event.title} akan dilaksanakan ${triggerDays} hari lagi (${event.date}).`,
               `/event/${event.id}`,
             ]
           );
@@ -374,7 +394,15 @@ export async function syncUserNotifications(
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
            VALUES ($1, $2, 'user', $3, $4, '/profil', FALSE)
-           ON CONFLICT (user_id, id) DO NOTHING`,
+           ON CONFLICT (user_id, id) DO UPDATE
+           SET title = EXCLUDED.title,
+               message = EXCLUDED.message,
+               read = CASE
+                 WHEN user_notifications.read = TRUE
+                   AND user_notifications.message IS DISTINCT FROM EXCLUDED.message
+                 THEN FALSE
+                 ELSE user_notifications.read
+               END`,
           [notifId, userId, config.title, message]
         );
       }

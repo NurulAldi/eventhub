@@ -36,3 +36,8 @@ test("paid_late dan refund_pending hanya refund penuh", () => {
   assert.equal(planRefund({ ...base, orderStatus: "paid_late", requested: 1000 }).ok, false);
   assert.equal(planRefund({ ...base, orderStatus: "refund_pending" }).ok, true);
 });
+
+test("out-of-band refunded order dapat dicatat bila allowOutOfBandRefunded aktif", () => {
+  const out = planRefund({ ...base, orderStatus: "refunded", allowOutOfBandRefunded: true });
+  assert.deepEqual(out, { ok: true, amount: 19900, full: true, nextStatus: "refunded" });
+});

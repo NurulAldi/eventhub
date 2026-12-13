@@ -129,6 +129,7 @@ export async function createSnapTransaction(input: SnapTransactionInput): Promis
       },
       callbacks: input.finishUrl ? { finish: input.finishUrl } : undefined,
     }),
+    signal: AbortSignal.timeout(15_000),
     cache: "no-store",
   });
   const data = await response.json().catch(() => ({}));
@@ -158,6 +159,7 @@ export interface MidtransStatus {
 export async function fetchTransactionStatus(orderId: string): Promise<MidtransStatus | null> {
   const response = await fetch(`${API_BASE()}/v2/${encodeURIComponent(orderId)}/status`, {
     headers: { Authorization: authHeader(), Accept: "application/json" },
+    signal: AbortSignal.timeout(15_000),
     cache: "no-store",
   });
   const data = await response.json().catch(() => ({}));
@@ -198,6 +200,7 @@ export interface MidtransRefundResult {
   ok: boolean;
   refundId: string | null;
   message: string;
+  ambiguous?: boolean;
 }
 
 /**
@@ -226,7 +229,12 @@ export async function requestMidtransRefund(input: {
       cache: "no-store",
     });
   } catch {
-    return { ok: false, refundId: null, message: "Koneksi ke Midtrans terputus; status refund tidak diketahui." };
+    return {
+      ok: false,
+      refundId: null,
+      message: "Koneksi ke Midtrans terputus; status refund tidak diketahui.",
+      ambiguous: true,
+    };
   }
   const data = await response.json().catch(() => ({}));
   const code = String(data.status_code ?? response.status);
@@ -237,5 +245,10 @@ export async function requestMidtransRefund(input: {
       message: data.status_message ?? "OK",
     };
   }
-  return { ok: false, refundId: null, message: `Midtrans ${code}: ${data.status_message ?? "refund ditolak"}` };
+  return {
+    ok: false,
+    refundId: null,
+    message: `Midtrans ${code}: ${data.status_message ?? "refund ditolak"}`,
+    ambiguous: response.status >= 500,
+  };
 }

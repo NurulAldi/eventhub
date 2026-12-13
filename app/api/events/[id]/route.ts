@@ -116,6 +116,7 @@ export async function PATCH(
       delete body.rejectionReason;
 
       const scheduleChanged =
+        body.eventType !== undefined ||
         body.date !== undefined ||
         body.time !== undefined ||
         body.durationDays !== undefined ||

@@ -47,22 +47,36 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
       (async () => {
         try {
           const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}?sync=1`, { cache: "no-store" });
+          if (res.status === 404) {
+            sessionStorage.removeItem("eventhub_last_order");
+            return;
+          }
           if (!res.ok) return;
           const { order } = await res.json();
           if (order.status !== "pending") {
             sessionStorage.removeItem("eventhub_last_order");
             await loadOffer();
           }
+        } catch (err) {
+          if (active) {
+            setError(err instanceof Error ? err.message : "Gagal menyinkronkan status perpanjangan.");
+          }
         } finally {
           if (active) setSyncing(false);
         }
-      })().catch(() => active && setSyncing(false));
+      })();
     }
 
     return () => {
       active = false;
     };
   }, [id, user, searchParams]);
+
+  useEffect(() => {
+    const onPageShow = () => setBusySku(null);
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
   const buy = async (sku: string) => {
     setBusySku(sku);

@@ -477,8 +477,8 @@ function CalendarPageContent() {
                             <path d="M16 2v4M8 2v4M3 10h18" strokeWidth="2" strokeLinecap="round"/>
                           </svg>
                           <span>
-                            {new Date(evt.date).toLocaleDateString("id-ID", {
-                              weekday: "long", day: "numeric", month: "long", year: "numeric",
+                            {new Date(`${evt.date}T00:00:00Z`).toLocaleDateString("id-ID", {
+                              weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
                             })}
                           </span>
                         </div>

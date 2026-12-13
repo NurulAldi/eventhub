@@ -1,6 +1,7 @@
 import { apiGetWishlist, apiToggleWishlist } from "./api";
 
 const WISHLIST_CHANGE_EVENT = "eventhub-wishlist-change";
+const WISHLIST_ERROR_EVENT = "eventhub-wishlist-error";
 
 function getWishlistStorageKey(userId: string): string {
   return `eventhub_wishlist_${userId}`;
@@ -87,7 +88,7 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
     .catch(() => undefined)
     .then(async () => {
       try {
-        const res = await apiToggleWishlist(eventId);
+        const res = await apiToggleWishlist(eventId, isSaved ? "remove" : "add");
         if (pendingWishlistWrites === 1 && res && Array.isArray(res.ids)) {
           writeWishlistIds(userId, res.ids);
         }
@@ -98,6 +99,10 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
           ? (currentIds.includes(eventId) ? currentIds : [...currentIds, eventId])
           : currentIds.filter((id) => id !== eventId);
         writeWishlistIds(userId, rolledBack);
+        if (typeof window !== "undefined") {
+          const message = err instanceof Error ? err.message : "Gagal memperbarui wishlist.";
+          window.dispatchEvent(new CustomEvent(WISHLIST_ERROR_EVENT, { detail: message }));
+        }
       } finally {
         pendingWishlistWrites = Math.max(0, pendingWishlistWrites - 1);
       }
@@ -113,5 +118,17 @@ export function subscribeToWishlist(listener: () => void): () => void {
   return () => {
     window.removeEventListener("storage", listener);
     window.removeEventListener(WISHLIST_CHANGE_EVENT, listener);
+  };
+}
+
+export function subscribeToWishlistError(listener: (message: string) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<string>;
+    listener(customEvent.detail || "Gagal memperbarui wishlist.");
+  };
+  window.addEventListener(WISHLIST_ERROR_EVENT, handler);
+  return () => {
+    window.removeEventListener(WISHLIST_ERROR_EVENT, handler);
   };
 }

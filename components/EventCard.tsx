@@ -33,10 +33,11 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
     ? "Gratis"
     : `Rp ${event.price.toLocaleString("id-ID")}`;
 
-  const formattedDate = new Date(event.date).toLocaleDateString("id-ID", {
+  const formattedDate = new Date(`${event.date}T00:00:00Z`).toLocaleDateString("id-ID", {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: "UTC",
   });
 
   return (

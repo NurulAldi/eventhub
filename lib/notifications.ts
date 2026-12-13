@@ -36,6 +36,38 @@ function getReminderPreferencesKey(userId: string): string {
   return `eventhub_reminder_preferences_${userId}`;
 }
 
+function getNotificationPrefsKey(userId: string): string {
+  return `eventhub_notification_prefs_${userId}`;
+}
+
+function readCachedNotificationPrefs(userId: string): {
+  reminderEvent: boolean;
+  updateEvent: boolean;
+} {
+  if (typeof window === "undefined" || !userId) {
+    return { reminderEvent: true, updateEvent: true };
+  }
+  try {
+    const raw = JSON.parse(localStorage.getItem(getNotificationPrefsKey(userId)) || "{}");
+    return {
+      reminderEvent: typeof raw?.reminderEvent === "boolean" ? raw.reminderEvent : true,
+      updateEvent: typeof raw?.updateEvent === "boolean" ? raw.updateEvent : true,
+    };
+  } catch {
+    return { reminderEvent: true, updateEvent: true };
+  }
+}
+
+function readCachedEventReminders(userId: string): Record<string, ReminderTrigger> {
+  if (typeof window === "undefined" || !userId) return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(getReminderPreferencesKey(userId)) || "{}");
+    return raw && typeof raw === "object" ? (raw as Record<string, ReminderTrigger>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function readNotifications(userId: string): AppNotification[] {
   if (typeof window === "undefined" || !userId) return [];
   try {
@@ -127,16 +159,26 @@ export async function syncNotificationsWithServer(userId: string, role: Notifica
       apiSyncNotifications(role).catch(() => apiGetNotifications(role).catch(() => [])),
     ]);
 
-    if (prefs && prefs.eventReminders) {
-      localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(prefs.eventReminders));
+    if (prefs) {
+      if (prefs.eventReminders) {
+        localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(prefs.eventReminders));
+      }
+      localStorage.setItem(
+        getNotificationPrefsKey(userId),
+        JSON.stringify({
+          reminderEvent: prefs.reminderEvent,
+          updateEvent: prefs.updateEvent,
+        })
+      );
     }
     if (Array.isArray(notifs)) {
       const localNotifs = readNotifications(userId);
 
-      // Pertahankan status 'read' jika di lokal pengguna sudah menandai dibaca
+      // Pertahankan status 'read' hanya jika konten notifikasi belum berubah di server
       const mergedServerNotifs = notifs.map((n) => {
         const local = localNotifs.find((l) => l.id === n.id);
-        return local?.read ? { ...n, read: true } : n;
+        const sameContent = local && local.message === n.message && local.href === n.href;
+        return sameContent && local.read ? { ...n, read: true } : n;
       });
 
       // Pertahankan notifikasi lokal (mis. pengingat H-1/kuota) yang belum ada di server
@@ -191,7 +233,7 @@ export function markNotificationRead(userId: string, id: string) {
 
 export function markAllNotificationsRead(userId: string, role: NotificationRole) {
   writeNotifications(userId, readNotifications(userId).map((item) => item.role === role ? { ...item, read: true } : item));
-  void apiMarkAllNotificationsRead().catch((err) => {
+  void apiMarkAllNotificationsRead(role).catch((err) => {
     console.error("Gagal menandai semua notifikasi dibaca di server:", err);
   });
 }
@@ -206,7 +248,12 @@ function daysUntil(date: string) {
   return Math.round((targetDay - today) / 86400000);
 }
 
-export function generateNotifications(events: Event[], role: NotificationRole, userId: string) {
+export function generateNotifications(
+  events: Event[],
+  role: NotificationRole,
+  userId: string,
+  prefsOverride?: { reminderEvent?: boolean; updateEvent?: boolean }
+) {
   if (role === "admin") {
     events.filter((event) => event.status === "pending_review").forEach((event) => {
       addNotification(userId, {
@@ -220,27 +267,39 @@ export function generateNotifications(events: Event[], role: NotificationRole, u
     return;
   }
 
+  const cachedPrefs = readCachedNotificationPrefs(userId);
+  const reminderEnabled = prefsOverride?.reminderEvent ?? cachedPrefs.reminderEvent;
+  const updateEnabled = prefsOverride?.updateEvent ?? cachedPrefs.updateEvent;
+  const eventReminders = readCachedEventReminders(userId);
+
   const wishlistIds = new Set(getWishlistIds(userId));
   const registeredEventIds = new Set(getRegisteredTickets(userId).map((t) => t.eventId));
 
-  events.filter((event) => wishlistIds.has(event.id) || registeredEventIds.has(event.id)).forEach((event) => {
+  events.forEach((event) => {
+    const isInterested = wishlistIds.has(event.id) || registeredEventIds.has(event.id);
+    const trigger = eventReminders[event.id];
+    const triggerDays = trigger === "7d" ? 7 : trigger === "3d" ? 3 : trigger === "1d" ? 1 : null;
+    if (!isInterested && triggerDays === null) return;
+
     if (event.status === "cancelled") {
-      addNotification(userId, {
-        id: `cancelled-${event.id}`,
-        role,
-        title: "Event dibatalkan",
-        message: `Event ${event.title} telah dibatalkan oleh penyelenggara.`,
-        href: `/event/${event.id}`,
-      });
+      if (updateEnabled && isInterested) {
+        addNotification(userId, {
+          id: `cancelled-${event.id}`,
+          role,
+          title: "Event dibatalkan",
+          message: `Event ${event.title} telah dibatalkan oleh penyelenggara.`,
+          href: `/event/${event.id}`,
+        });
+      }
       return;
     }
-    if (event.status === "rejected") return;
+    if (event.status === "rejected" || !reminderEnabled) return;
 
     const deadlineDays = getCalendarDaysDiff(event.registrationDeadline);
     const eventDays = getCalendarDaysDiff(event.date);
 
     // H-1 deadline pendaftaran
-    if (deadlineDays === 1) {
+    if (isInterested && deadlineDays === 1) {
       addNotification(userId, {
         id: `reminder-deadline-h-1-${event.id}-${event.registrationDeadline}`,
         role,
@@ -262,7 +321,7 @@ export function generateNotifications(events: Event[], role: NotificationRole, u
     }
 
     // Hari H pelaksanaan event
-    if (eventDays === 0) {
+    if (isInterested && eventDays === 0) {
       addNotification(userId, {
         id: `reminder-event-today-${event.id}-${event.date}`,
         role,
@@ -272,8 +331,19 @@ export function generateNotifications(events: Event[], role: NotificationRole, u
       });
     }
 
+    // Pengingat kustom per-event (7d / 3d)
+    if (triggerDays !== null && triggerDays > 1 && eventDays === triggerDays) {
+      addNotification(userId, {
+        id: `reminder-custom-${trigger}-${event.id}-${event.date}`,
+        role,
+        title: `Pengingat Event H-${triggerDays}`,
+        message: `Event ${event.title} akan dilaksanakan ${triggerDays} hari lagi (${event.date}).`,
+        href: `/event/${event.id}`,
+      });
+    }
+
     const percentage = event.quota ? Math.round(((event.registeredCount || 0) / event.quota) * 100) : 0;
-    if (percentage >= 90 && percentage < 100) {
+    if (isInterested && percentage >= 90 && percentage < 100) {
       addNotification(userId, {
         id: `quota-${event.id}-${percentage}`,
         role,

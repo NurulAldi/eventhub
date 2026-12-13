@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 export type UserRole = "guest" | "user" | "admin";
 
@@ -41,9 +41,11 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const authSeqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
+    const seq = authSeqRef.current;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12_000);
 
@@ -51,11 +53,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then(async (response) => {
         if (!response.ok) throw new Error("Sesi gagal diperiksa.");
         const data = await response.json();
-        if (!active) return;
+        if (!active || authSeqRef.current !== seq) return;
         setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
       })
       .catch(() => {
-        if (active) setUser(null);
+        if (active && authSeqRef.current === seq) setUser(null);
       })
       .finally(() => {
         window.clearTimeout(timeoutId);
@@ -78,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Login gagal.");
     const profile = { ...data, avatarText: data.name.slice(0, 2).toUpperCase() } as UserProfile;
+    authSeqRef.current += 1;
     setUser(profile);
     return profile;
   };
@@ -105,6 +108,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Gagal memperbarui profil.");
+    authSeqRef.current += 1;
     setUser((prev) => ({
       ...(prev ?? { role: "user" as UserRole }),
       ...result,
@@ -113,10 +117,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const refreshUser = useCallback(async () => {
+    const seq = ++authSeqRef.current;
     try {
       const response = await fetch("/api/auth/me", { cache: "no-store" });
-      if (!response.ok) return;
+      if (!response.ok || authSeqRef.current !== seq) return;
       const data = await response.json();
+      if (authSeqRef.current !== seq) return;
       setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
     } catch {
       // Pertahankan state user saat ini jika pemeriksaan sesi gagal sementara.
@@ -126,6 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) throw new Error("Logout gagal.");
+    authSeqRef.current += 1;
     setUser(null);
   };
 

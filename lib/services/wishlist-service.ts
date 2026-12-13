@@ -25,6 +25,29 @@ export async function removeInactiveEventsFromWishlists(eventIds?: string[]): Pr
     filter = `AND w.event_id = ANY($1::varchar[])`;
   }
 
+  // Sebelum menghapus event yang dibatalkan dari wishlist, kirim notifikasi
+  // pembatalan ke pengguna yang menyimpannya (bila preferensi update_event aktif).
+  await query(
+    `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
+     SELECT
+       'cancelled-' || e.id,
+       w.user_id,
+       'user',
+       'Event dibatalkan',
+       'Event ' || e.title || ' telah dibatalkan oleh penyelenggara.',
+       '/event/' || e.id,
+       FALSE
+     FROM user_wishlists w
+     JOIN events e ON e.id = w.event_id
+     LEFT JOIN notification_preferences p ON p.user_id = w.user_id
+     WHERE e.status = 'cancelled'
+       AND e.archived_at IS NULL
+       AND COALESCE(p.update_event, TRUE) = TRUE
+       ${filter}
+     ON CONFLICT (user_id, id) DO NOTHING`,
+    params
+  );
+
   const result = await query(
     `DELETE FROM user_wishlists w
      USING events e

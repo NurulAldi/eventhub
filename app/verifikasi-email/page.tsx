@@ -2,10 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
 
 type VerificationState = "verifying" | "success" | "error";
 
 export default function VerifyEmailPage() {
+  const { user, refreshUser } = useAuth();
   const [state, setState] = useState<VerificationState>("verifying");
   const [message, setMessage] = useState("Memverifikasi alamat email...");
   const started = useRef(false);
@@ -25,6 +27,7 @@ export default function VerifyEmailPage() {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Verifikasi email gagal.");
+        await refreshUser();
         setState("success");
         setMessage(result.message);
       } catch (error) {
@@ -32,7 +35,7 @@ export default function VerifyEmailPage() {
         setMessage(error instanceof Error ? error.message : "Verifikasi email gagal.");
       }
     })();
-  }, []);
+  }, [refreshUser]);
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center py-12 px-6 bg-[#F7F4EE]">
@@ -48,10 +51,10 @@ export default function VerifyEmailPage() {
         </p>
         {state === "success" && (
           <Link
-            href="/login"
+            href={user ? "/profil" : "/login"}
             className="w-full py-3 bg-[#315E9E] text-white text-center font-bold text-sm rounded-md hover:bg-[#244777] transition"
           >
-            Masuk Sekarang
+            {user ? "Kembali ke Profil" : "Masuk Sekarang"}
           </Link>
         )}
         {state === "error" && (

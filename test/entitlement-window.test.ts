@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeGrantWindow, computeRecoveryWindow, resolveActiveExpiry } from "../lib/monetization/entitlement-window";
+import {
+  computeGrantWindow,
+  computeRecoveryWindow,
+  rebaseFutureWindows,
+  resolveActiveExpiry,
+} from "../lib/monetization/entitlement-window";
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date("2026-12-12T00:00:00Z");
@@ -59,4 +64,48 @@ test("resolveActiveExpiry mengabaikan grant masa depan yang terputus dan menyamb
     { startsAt: new Date(now.getTime() + 30 * DAY), expiresAt: new Date(now.getTime() + 60 * DAY) },
   ];
   assert.equal(resolveActiveExpiry(chained, now)?.getTime(), now.getTime() + 60 * DAY);
+});
+
+test("rebaseFutureWindows menggeser paket lanjutan ke now atau akhir akses aktif", () => {
+  // Kasus 1: tidak ada akses lain yang sedang berjalan -> paket B bergeser ke now
+  const rebasedFromNow = rebaseFutureWindows(
+    [
+      {
+        id: "b",
+        startsAt: new Date(now.getTime() + 26 * DAY),
+        expiresAt: new Date(now.getTime() + 56 * DAY),
+      },
+      {
+        id: "c",
+        startsAt: new Date(now.getTime() + 56 * DAY),
+        expiresAt: new Date(now.getTime() + 86 * DAY),
+      },
+    ],
+    now
+  );
+  assert.equal(rebasedFromNow.length, 2);
+  assert.equal(rebasedFromNow[0].startsAt.getTime(), now.getTime());
+  assert.equal(rebasedFromNow[0].expiresAt.getTime(), now.getTime() + 30 * DAY);
+  assert.equal(rebasedFromNow[1].startsAt.getTime(), now.getTime() + 30 * DAY);
+  assert.equal(rebasedFromNow[1].expiresAt.getTime(), now.getTime() + 60 * DAY);
+
+  // Kasus 2: masih ada akses X yang sedang berjalan sampai now + 5 hari -> bergeser ke now + 5 hari
+  const rebasedAfterActive = rebaseFutureWindows(
+    [
+      {
+        id: "x",
+        startsAt: new Date(now.getTime() - 5 * DAY),
+        expiresAt: new Date(now.getTime() + 5 * DAY),
+      },
+      {
+        id: "b",
+        startsAt: new Date(now.getTime() + 35 * DAY),
+        expiresAt: new Date(now.getTime() + 65 * DAY),
+      },
+    ],
+    now
+  );
+  assert.equal(rebasedAfterActive.length, 1);
+  assert.equal(rebasedAfterActive[0].startsAt.getTime(), now.getTime() + 5 * DAY);
+  assert.equal(rebasedAfterActive[0].expiresAt.getTime(), now.getTime() + 35 * DAY);
 });

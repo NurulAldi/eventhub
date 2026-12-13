@@ -267,6 +267,12 @@ export async function createCheckoutOrder(
       ).rows[0];
       if (existing) {
         await client.query("COMMIT");
+        if (existing.product_id !== product.id || existing.event_id !== eventId) {
+          throw new CheckoutError("Idempotency-Key sudah digunakan untuk produk atau event lain.", 409);
+        }
+        if (existing.status === "pending" && !existing.provider_redirect_url) {
+          throw new CheckoutError("Checkout sedang diproses, coba lagi sebentar.", 409);
+        }
         return { order: toView(existing), reused: true };
       }
     }

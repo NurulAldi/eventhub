@@ -4,6 +4,8 @@ interface ListingExpiryReminder {
   eventTitle: string;
   eventEndsAt: Date | string;
   eventTimeZone: string;
+  listingExpiresAt?: Date | string | null;
+  archiveExpiresAt?: Date | string | null;
 }
 
 export class EmailDeliveryError extends Error {
@@ -59,8 +61,12 @@ export async function sendListingExpiryReminder(
   const safeTitle = escapeHtml(reminder.eventTitle);
   const safeUrl = escapeHtml(manageUrl);
   const eventEndsAt = new Date(reminder.eventEndsAt);
-  const listingExpiresAt = new Date(eventEndsAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const archiveExpiresAt = new Date(listingExpiresAt.getTime() + 24 * 60 * 60 * 1000);
+  const listingExpiresAt = reminder.listingExpiresAt
+    ? new Date(reminder.listingExpiresAt)
+    : new Date(eventEndsAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const archiveExpiresAt = reminder.archiveExpiresAt
+    ? new Date(reminder.archiveExpiresAt)
+    : new Date(listingExpiresAt.getTime() + 24 * 60 * 60 * 1000);
   const formatEventDate = (date: Date) => date.toLocaleString("id-ID", {
     dateStyle: "long",
     timeStyle: "short",

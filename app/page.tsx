@@ -9,6 +9,7 @@ import { Event } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import { getPopularityLabel, getRegistrationPercentage } from "@/lib/event-popularity";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
+import { EVENT_CATEGORIES } from "@/lib/categories";
 
 /** Returns days until a date string (YYYY-MM-DD), or null */
 function getDaysUntil(dateStr: string | undefined, todayTime: number | null): number | null {
@@ -139,12 +140,10 @@ function HomePageContent() {
     .slice(0, 4);
 
   const categories = [
-    { name: "Lomba", href: "/event?category=Lomba" },
-    { name: "Seminar", href: "/event?category=Seminar" },
-    { name: "Beasiswa", href: "/event?category=Beasiswa" },
-    { name: "Workshop", href: "/event?category=Workshop" },
-    { name: "Organisasi", href: "/event?category=Organisasi" },
-    { name: "Technopreneurship", href: "/event?category=Technopreneurship" },
+    ...EVENT_CATEGORIES.map((name) => ({
+      name,
+      href: `/event?category=${encodeURIComponent(name)}`,
+    })),
     { name: "Lainnya", href: "/event" },
   ];
 

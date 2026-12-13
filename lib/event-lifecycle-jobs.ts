@@ -14,6 +14,9 @@ export interface LifecycleEmailRow {
   event_title: string;
   event_ends_at: Date | string;
   event_time_zone: string;
+  listing_expires_at?: Date | string | null;
+  archive_expires_at?: Date | string | null;
+  dedupe_key?: string | null;
   attempt_count: number;
 }
 
@@ -40,9 +43,22 @@ export function getEmailRetryDelayMs(attemptCount: number): number {
 async function queueDueReminders(): Promise<number> {
   const rows = await query(
     `INSERT INTO event_lifecycle_email_outbox (
-       event_id, email_type, recipient_email, recipient_name, event_title, event_ends_at, event_time_zone
+       event_id, email_type, dedupe_key, recipient_email, recipient_name, event_title,
+       event_ends_at, event_time_zone, listing_expires_at, archive_expires_at
      )
-     SELECT e.id, 'listing_expiry_reminder', u.email, u.name, e.title, e.event_ends_at, e.time_zone
+     SELECT e.id,
+            'listing_expiry_reminder',
+            'listing_expiry_reminder:' || to_char(
+              COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') AT TIME ZONE 'UTC',
+              'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+            ),
+            u.email,
+            u.name,
+            e.title,
+            e.event_ends_at,
+            e.time_zone,
+            COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days'),
+            COALESCE(e.archive_expires_at, e.event_ends_at + INTERVAL '8 days')
      FROM events e
      JOIN users u ON u.id = e.created_by
      WHERE e.event_type = 'event'
@@ -52,7 +68,7 @@ async function queueDueReminders(): Promise<number> {
        AND u.email_verified = TRUE
        AND COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') <= CURRENT_TIMESTAMP + INTERVAL '1 day'
        AND COALESCE(e.listing_expires_at, e.event_ends_at + INTERVAL '7 days') > CURRENT_TIMESTAMP - INTERVAL '1 day'
-     ON CONFLICT (event_id, email_type) DO NOTHING
+     ON CONFLICT (event_id, dedupe_key) DO NOTHING
      RETURNING id`
   );
   return rows.length;
@@ -100,7 +116,8 @@ async function claimDueReminders(): Promise<LifecycleEmailRow[]> {
      FROM due_emails d
      WHERE o.id = d.id
      RETURNING o.id, o.event_id, o.recipient_email, o.recipient_name,
-             o.event_title, o.event_ends_at, o.event_time_zone, o.attempt_count`,
+             o.event_title, o.event_ends_at, o.event_time_zone,
+             o.listing_expires_at, o.archive_expires_at, o.dedupe_key, o.attempt_count`,
     [EMAIL_BATCH_SIZE, LOCK_DURATION_MINUTES]
   );
 }
@@ -140,6 +157,9 @@ export async function deliverLifecycleReminder(
 ): Promise<"sent" | "retry" | "needs_review" | "dead"> {
   let providerMessageId: string;
   try {
+    const idempotencyKey = job.dedupe_key
+      ? `event-lifecycle-reminder:${job.event_id}:${job.dedupe_key}`
+      : `event-lifecycle-reminder:${job.event_id}`;
     providerMessageId = await sendReminder(
       {
         email: job.recipient_email,
@@ -147,8 +167,10 @@ export async function deliverLifecycleReminder(
         eventTitle: job.event_title,
         eventEndsAt: job.event_ends_at,
         eventTimeZone: job.event_time_zone,
+        listingExpiresAt: job.listing_expires_at ?? undefined,
+        archiveExpiresAt: job.archive_expires_at ?? undefined,
       },
-      `event-lifecycle-reminder:${job.event_id}`
+      idempotencyKey
     );
   } catch (error) {
     const emailError = error instanceof EmailDeliveryError

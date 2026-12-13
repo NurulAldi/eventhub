@@ -211,7 +211,11 @@ export function mapRowToEvent(row: DatabaseEventRow): Event {
 /**
  * Validasi data event sebelum disimpan
  */
-export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = false): { valid: boolean; errors: string[] } {
+export function validateEventInput(
+  data: Partial<CreateEventDTO>,
+  isUpdate = false,
+  options?: { requireCoordinates?: boolean }
+): { valid: boolean; errors: string[] } {
   const errors: string[] = [];
   const datePattern = /^\d{4}-\d{2}-\d{2}$/;
   const parseDate = (value: string | undefined) => {
@@ -260,9 +264,13 @@ export function validateEventInput(data: Partial<CreateEventDTO>, isUpdate = fal
       }
 
       // Validasi koordinat hanya jika: (1) bukan update, atau
-      // (2) salah satu koordinat secara eksplisit dikirim dalam payload update
-      // Jangan validasi koordinat pada update yang hanya mengubah status/field lain
-      const coordinateSentExplicitly = "latitude" in data || "longitude" in data;
+      // (2) salah satu koordinat secara eksplisit dikirim dalam payload update,
+      // atau (3) mode event berubah dari online ke offline/hybrid.
+      // Jangan validasi koordinat pada update yang hanya mengubah status/field lain.
+      const coordinateSentExplicitly =
+        data.latitude !== undefined ||
+        data.longitude !== undefined ||
+        Boolean(options?.requireCoordinates);
       if (!isUpdate || coordinateSentExplicitly) {
         if (
           data.latitude === undefined ||
@@ -763,7 +771,15 @@ export async function updateEvent(
     ...(isInformation || eventData.registrationDeadline === "" ? { registrationDeadline: undefined } : {}),
     ...(eventData.time === "" ? { time: undefined } : {}),
   };
-  const validation = validateEventInput(mergedData, true);
+  const switchedToPhysicalMode =
+    eventData.eventMode !== undefined &&
+    eventData.eventMode !== "online" &&
+    existing.eventMode === "online";
+  const coordinateSentInPayload =
+    eventData.latitude !== undefined || eventData.longitude !== undefined;
+  const validation = validateEventInput(mergedData, true, {
+    requireCoordinates: switchedToPhysicalMode || coordinateSentInPayload,
+  });
   if (!validation.valid) {
     throw new Error(validation.errors.join(", "));
   }
@@ -973,7 +989,6 @@ export async function updateEvent(
     if (
       !isInformation &&
       eventData.quota !== undefined &&
-      Number(eventData.quota) > 0 &&
       Number(eventData.quota) < currentRegistered
     ) {
       throw new Error(`Kuota tidak boleh lebih kecil dari jumlah peserta terdaftar (${currentRegistered}).`);
@@ -1026,7 +1041,7 @@ export async function registerEvent(id: string): Promise<Event | null> {
     SET registered_count = registered_count + 1,
         updated_at = CURRENT_TIMESTAMP
     WHERE id = $1
-      AND status = 'active'
+      AND status IN ('active', 'published')
       AND archived_at IS NULL
       AND event_ends_at > CURRENT_TIMESTAMP
       AND registered_count < quota

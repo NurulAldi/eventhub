@@ -85,6 +85,9 @@ export default function AdminUsersPage() {
     return Array.from(list).sort();
   }, [users]);
 
+  const effectiveUniv =
+    selectedUniv === "Semua" || universityList.includes(selectedUniv) ? selectedUniv : "Semua";
+
   // Filtered users
   const filteredUsers = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -104,12 +107,12 @@ export default function AdminUsersPage() {
         (selectedStatus === "nonaktif" && !u.isActive);
 
       const matchesUniv =
-        selectedUniv === "Semua" ||
-        (u.university && u.university.trim() === selectedUniv);
+        effectiveUniv === "Semua" ||
+        (u.university && u.university.trim() === effectiveUniv);
 
       return matchesSearch && matchesStatus && matchesUniv;
     });
-  }, [users, searchQuery, selectedStatus, selectedUniv]);
+  }, [users, searchQuery, selectedStatus, effectiveUniv]);
 
   // Statistics
   const totalUsersCount = users.length;
@@ -313,7 +316,7 @@ export default function AdminUsersPage() {
             {universityList.length > 0 && (
               <select
                 aria-label="Filter Universitas"
-                value={selectedUniv}
+                value={effectiveUniv}
                 onChange={(e) => setSelectedUniv(e.target.value)}
                 className="px-3 py-1.5 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-md text-[#29374A] outline-none cursor-pointer focus:border-[#315E9E] max-w-[200px] truncate"
               >
@@ -342,7 +345,7 @@ export default function AdminUsersPage() {
               </svg>
               <span className="font-semibold text-sm text-[#29374A]">Tidak ada pengguna yang sesuai</span>
               <p className="text-xs text-[#92959C]">
-                {searchQuery || selectedStatus !== "semua" || selectedUniv !== "Semua"
+                {searchQuery || selectedStatus !== "semua" || effectiveUniv !== "Semua"
                   ? "Coba ubah kata kunci pencarian atau reset filter di atas."
                   : "Belum ada akun pengguna biasa yang terdaftar."}
               </p>

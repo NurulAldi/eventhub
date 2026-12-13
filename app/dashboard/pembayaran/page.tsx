@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
 
 interface Summary {
   windowDays: number;
@@ -56,6 +58,8 @@ const post = (url: string, body: unknown, method = "POST") =>
   api<Record<string, unknown>>(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export default function PembayaranPage() {
+  const router = useRouter();
+  const { user, isLoading: isAuthLoading } = useAuth();
   const [tab, setTab] = useState<"order" | "akses">("order");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [orders, setOrders] = useState<OrderRow[]>([]);
@@ -66,6 +70,7 @@ export default function PembayaranPage() {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const detailSeqRef = useRef(0);
 
   const [active, setActive] = useState<ActiveAccess[]>([]);
   const [users, setUsers] = useState<AdminUserLite[]>([]);
@@ -76,25 +81,59 @@ export default function PembayaranPage() {
   const reload = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
-    const params = new URLSearchParams({ summary: "1" });
-    if (status) params.set("status", status);
-    if (reviewOnly) params.set("review", "1");
-    if (q.trim()) params.set("q", q.trim());
-    api<{ orders: OrderRow[]; summary: Summary }>(`/api/admin/orders?${params}`)
-      .then((d) => {
-        setOrders(d.orders);
-        setSummary(d.summary);
-      })
-      .catch((e) => setMsg(e.message));
-  }, [status, reviewOnly, q, tick]);
+    if (!isAuthLoading && (!user || user.role !== "admin")) {
+      router.replace(user ? "/" : "/login");
+    }
+  }, [isAuthLoading, user, router]);
 
   useEffect(() => {
-    if (tab !== "akses") return;
-    api<{ active: ActiveAccess[] }>("/api/admin/entitlements").then((d) => setActive(d.active)).catch((e) => setMsg(e.message));
-    api<AdminUserLite[]>("/api/admin/users").then(setUsers).catch(() => undefined);
-  }, [tab, tick]);
+    if (isAuthLoading || user?.role !== "admin") return;
+    const controller = new AbortController();
+    const timerId = window.setTimeout(() => {
+      const params = new URLSearchParams({ summary: "1" });
+      if (status) params.set("status", status);
+      if (reviewOnly) params.set("review", "1");
+      if (q.trim()) params.set("q", q.trim());
+      api<{ orders: OrderRow[]; summary: Summary }>(`/api/admin/orders?${params}`, {
+        signal: controller.signal,
+      })
+        .then((d) => {
+          if (controller.signal.aborted) return;
+          setOrders(d.orders);
+          setSummary(d.summary);
+        })
+        .catch((e) => {
+          if (e instanceof Error && e.name === "AbortError") return;
+          setMsg(e instanceof Error ? e.message : "Gagal memuat data order.");
+        });
+    }, q.trim() ? 250 : 0);
 
-  const open = (id: string) => api<Detail>(`/api/admin/orders/${id}`).then(setDetail).catch((e) => setMsg(e.message));
+    return () => {
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [status, reviewOnly, q, tick, isAuthLoading, user?.role]);
+
+  useEffect(() => {
+    if (tab !== "akses" || isAuthLoading || user?.role !== "admin") return;
+    api<{ active: ActiveAccess[] }>("/api/admin/entitlements")
+      .then((d) => setActive(d.active))
+      .catch((e) => setMsg(e.message));
+    api<AdminUserLite[]>("/api/admin/users")
+      .then(setUsers)
+      .catch((e) => setMsg(e instanceof Error ? e.message : "Gagal memuat daftar pengguna."));
+  }, [tab, tick, isAuthLoading, user?.role]);
+
+  const open = (id: string) => {
+    const seq = ++detailSeqRef.current;
+    return api<Detail>(`/api/admin/orders/${encodeURIComponent(id)}`)
+      .then((d) => {
+        if (detailSeqRef.current === seq) setDetail(d);
+      })
+      .catch((e) => {
+        if (detailSeqRef.current === seq) setMsg(e.message);
+      });
+  };
 
   const act = async (orderId: string, body: Record<string, unknown>, confirmText?: string) => {
     if (busy) return;
@@ -115,22 +154,31 @@ export default function PembayaranPage() {
 
   const doRefund = (o: OrderRow) => {
     if (busy) return;
-    const reason = window.prompt("Alasan refund (wajib, dicatat di audit):");
-    if (!reason) return;
+    const reason = window.prompt("Alasan refund (wajib, minimal 5 karakter, dicatat di audit):");
+    if (reason === null) return;
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length < 5) {
+      setMsg("Alasan refund wajib diisi minimal 5 karakter.");
+      return;
+    }
     const partial = window.prompt(`Nominal refund (kosongkan untuk sisa penuh). Order ${rupiah(o.amountIdr)}, sudah direfund ${rupiah(o.refundedIdr)}:`);
     if (partial === null) return;
     const trimmed = partial.trim();
-    if (trimmed && !/^\d+$/.test(trimmed)) {
-      setMsg("Nominal refund harus berupa angka bulat tanpa pemisah.");
+    if (trimmed && (!/^\d+$/.test(trimmed) || Number(trimmed) < 1)) {
+      setMsg("Nominal refund harus berupa angka bulat minimal 1 tanpa pemisah.");
       return;
     }
     const revoke = window.confirm("Cabut manfaat (akses posting/promosi) jika refund penuh? OK = cabut, Batal = pertahankan.");
     void act(
       o.id,
-      { action: "refund", reason, revokeBenefit: revoke, ...(trimmed ? { amountIdr: Number(trimmed) } : {}) },
+      { action: "refund", reason: trimmedReason, revokeBenefit: revoke, ...(trimmed ? { amountIdr: Number(trimmed) } : {}) },
       "Refund akan dikirim ke Midtrans dan tidak dapat dibatalkan setelah dikonfirmasi. Lanjutkan?"
     );
   };
+
+  if (isAuthLoading || user?.role !== "admin") {
+    return <main className="p-6 text-sm text-[#6F7580]">Memuat…</main>;
+  }
 
   return (
     <main className="p-6 flex flex-col gap-5 text-sm">
@@ -289,8 +337,12 @@ export default function PembayaranPage() {
               disabled={!grantUser || busy}
               onClick={() => {
                 if (busy) return;
+                if (!Number.isInteger(grantDays) || grantDays < 1 || grantDays > 366) {
+                  setMsg("Durasi akses harus bilangan bulat antara 1 hingga 366 hari.");
+                  return;
+                }
                 setBusy(true);
-                void post("/api/admin/entitlements", { userId: grantUser, days: grantDays, note: grantNote })
+                void post("/api/admin/entitlements", { userId: grantUser, days: grantDays, note: grantNote.trim() })
                   .then(() => { setMsg("Akses diberikan."); reload(); })
                   .catch((e) => setMsg(e.message))
                   .finally(() => setBusy(false));

@@ -55,7 +55,8 @@ export async function PATCH(request: NextRequest) {
     const user = await requireUser();
     const body = await request.json().catch(() => null);
 
-    const role: NotificationRole = user.role === "admin" ? "admin" : "user";
+    const roleParam = request.nextUrl.searchParams.get("role") ?? (typeof body?.role === "string" ? body.role : null);
+    const role: NotificationRole = roleParam === "admin" && user.role === "admin" ? "admin" : "user";
 
     if (body?.all === true) {
       await markAllNotificationsRead(user.id, role);

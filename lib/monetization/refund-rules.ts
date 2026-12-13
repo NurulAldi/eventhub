@@ -16,6 +16,8 @@ export interface RefundPlanInput {
   alreadyRefunded: number;
   /** Nominal diminta; kosong = sisa penuh. */
   requested?: number | null;
+  /** Izinkan pencatatan refund manual saat status order sudah 'refunded' dari webhook provider. */
+  allowOutOfBandRefunded?: boolean;
 }
 
 export type RefundPlan =
@@ -23,8 +25,9 @@ export type RefundPlan =
   | { ok: false; error: string };
 
 export function planRefund(input: RefundPlanInput): RefundPlan {
-  const { orderStatus, orderAmount, alreadyRefunded } = input;
-  if (!REFUNDABLE.includes(orderStatus)) {
+  const { orderStatus, orderAmount, alreadyRefunded, allowOutOfBandRefunded } = input;
+  const isOutOfBandRefunded = Boolean(allowOutOfBandRefunded) && orderStatus === "refunded" && alreadyRefunded < orderAmount;
+  if (!REFUNDABLE.includes(orderStatus) && !isOutOfBandRefunded) {
     return { ok: false, error: `Order berstatus ${orderStatus} tidak dapat direfund.` };
   }
   const remaining = orderAmount - alreadyRefunded;
@@ -39,8 +42,12 @@ export function planRefund(input: RefundPlanInput): RefundPlan {
   }
 
   const full = amount === remaining;
-  const nextStatus: OrderStatus = full ? "refunded" : "partially_refunded";
-  if (orderStatus === "partially_refunded" && nextStatus === "partially_refunded") {
+  const nextStatus: OrderStatus = isOutOfBandRefunded
+    ? "refunded"
+    : full
+      ? "refunded"
+      : "partially_refunded";
+  if (isOutOfBandRefunded || (orderStatus === "partially_refunded" && nextStatus === "partially_refunded")) {
     return { ok: true, amount, full, nextStatus };
   }
   if (!canTransition(orderStatus, nextStatus)) {

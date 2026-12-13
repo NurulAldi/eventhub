@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiGetAdminEvents, apiGetAdminStats, apiDeleteEvent, apiUpdateEvent, apiCreateNotification } from "@/lib/api";
 import { Event, EventStatus } from "@/types";
+import { EVENT_CATEGORIES } from "@/lib/categories";
 import { useAuth } from "@/context/AuthContext";
 import { isHttpUrl } from "@/lib/http-url";
 
@@ -72,6 +73,12 @@ export default function AdminDashboardPage() {
 
   if (user?.role !== "admin") return null;
 
+  const normalizeDashboardStatus = (status?: EventStatus | string) => {
+    if (status === "draft") return "pending_review";
+    if (status === "approved" || status === "published") return "active";
+    return status || "pending_review";
+  };
+
   // Filter events based on search & category
   const filteredEvents = eventList.filter((evt) => {
     const matchesSearch =
@@ -84,7 +91,7 @@ export default function AdminDashboardPage() {
 
     const matchesStatus =
       selectedStatus === "Semua" ||
-      selectedStatus === evt.status;
+      selectedStatus === normalizeDashboardStatus(evt.status);
 
     return matchesSearch && matchesCategory && matchesStatus;
   });
@@ -165,7 +172,9 @@ export default function AdminDashboardPage() {
     (sum, evt) => sum + (evt.registeredCount || 0),
     0
   );
-  const activeEventsCount = eventList.filter((event) => event.status === "active").length;
+  const activeEventsCount = eventList.filter(
+    (event) => normalizeDashboardStatus(event.status) === "active"
+  ).length;
 
   const statusColors: Record<string, string> = {
     pending_review: "bg-amber-50 text-amber-800 border-amber-200",
@@ -194,6 +203,8 @@ export default function AdminDashboardPage() {
     { value: "needs_revision", label: "Revisi" },
     { value: "rejected", label: "Ditolak" },
     { value: "active", label: "Disetujui" },
+    { value: "completed", label: "Selesai" },
+    { value: "cancelled", label: "Dibatalkan" },
   ];
 
   return (
@@ -315,13 +326,9 @@ export default function AdminDashboardPage() {
               className="px-3 py-1.5 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-md text-[#29374A] outline-none cursor-pointer focus:border-[#315E9E]"
             >
               <option value="Semua">Semua Kategori</option>
-              <option value="Seminar">Seminar</option>
-              <option value="Workshop">Workshop</option>
-              <option value="Lomba">Lomba</option>
-              <option value="Beasiswa">Beasiswa</option>
-              <option value="Konser & Musik">Konser & Musik</option>
-              <option value="Olahraga">Olahraga</option>
-              <option value="Technopreneurship">Technopreneurship</option>
+              {EVENT_CATEGORIES.map((category) => (
+                <option key={category} value={category}>{category}</option>
+              ))}
             </select>
 
             <select
@@ -598,24 +605,24 @@ export default function AdminDashboardPage() {
                         <p className="text-[#6F7580] bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">{viewDetailEvent.speakers}</p>
                       </div>
                     )}
-                    {viewDetailEvent.facilities?.length && (
+                    {(viewDetailEvent.facilities?.length ?? 0) > 0 && (
                       <div className="space-y-1">
                         <label className="font-bold text-[#29374A]">Fasilitas</label>
                         <div className="bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
                           <ul className="list-disc list-inside space-y-1 text-[#6F7580]">
-                            {viewDetailEvent.facilities.map((f, i) => (
+                            {viewDetailEvent.facilities!.map((f, i) => (
                               <li key={i}>{f}</li>
                             ))}
                           </ul>
                         </div>
                       </div>
                     )}
-                    {viewDetailEvent.requirements?.length && (
+                    {(viewDetailEvent.requirements?.length ?? 0) > 0 && (
                       <div className="space-y-1 sm:col-span-2">
                         <label className="font-bold text-[#29374A]">Persyaratan</label>
                         <div className="bg-[#F7F4EE] p-3 rounded-md border border-[#E4DCCF]">
                           <ol className="list-decimal list-inside space-y-1 text-[#6F7580]">
-                            {viewDetailEvent.requirements.map((r, i) => (
+                            {viewDetailEvent.requirements!.map((r, i) => (
                               <li key={i}>{r}</li>
                             ))}
                           </ol>

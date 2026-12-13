@@ -46,9 +46,13 @@ export default function EventLocationPicker({
     const container = containerRef.current;
     if (!container) return;
 
-    const hasPosition = Boolean(latitude && longitude);
+    const hasPosition =
+      typeof latitude === "number" &&
+      Number.isFinite(latitude) &&
+      typeof longitude === "number" &&
+      Number.isFinite(longitude);
     const map = L.map(container, {
-      center: hasPosition ? [latitude, longitude] : DEFAULT_CENTER,
+      center: hasPosition ? [latitude as number, longitude as number] : DEFAULT_CENTER,
       zoom: hasPosition ? 16 : 13,
       scrollWheelZoom: true,
     });
@@ -81,14 +85,27 @@ export default function EventLocationPicker({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !latitude || !longitude) return;
-
-    if (!markerRef.current) {
-      markerRef.current = L.marker([latitude, longitude], { icon: markerIcon }).addTo(map);
-    } else {
-      markerRef.current.setLatLng([latitude, longitude]);
+    if (!map) return;
+    const hasPosition =
+      typeof latitude === "number" &&
+      Number.isFinite(latitude) &&
+      typeof longitude === "number" &&
+      Number.isFinite(longitude);
+    if (!hasPosition) {
+      if (markerRef.current) {
+        markerRef.current.remove();
+        markerRef.current = null;
+      }
+      return;
     }
-    map.setView([latitude, longitude], map.getZoom());
+
+    const pos: [number, number] = [latitude as number, longitude as number];
+    if (!markerRef.current) {
+      markerRef.current = L.marker(pos, { icon: markerIcon }).addTo(map);
+    } else {
+      markerRef.current.setLatLng(pos);
+    }
+    map.setView(pos, map.getZoom());
   }, [latitude, longitude]);
 
   return (

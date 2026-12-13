@@ -308,7 +308,8 @@ export async function apiGetWishlist(): Promise<{ ids: string[]; events: Event[]
  * Toggle bookmark/wishlist suatu event untuk pengguna yang login
  */
 export async function apiToggleWishlist(
-  eventId: string
+  eventId: string,
+  action?: "add" | "remove"
 ): Promise<{ success: boolean; isInWishlist: boolean; ids: string[] }> {
   const endpoint = typeof window !== "undefined"
     ? `/api/user/wishlist`
@@ -316,7 +317,7 @@ export async function apiToggleWishlist(
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ eventId }),
+    body: JSON.stringify(action ? { eventId, action } : { eventId }),
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
@@ -431,14 +432,14 @@ export async function apiMarkNotificationRead(id: string): Promise<void> {
   }
 }
 
-export async function apiMarkAllNotificationsRead(): Promise<void> {
+export async function apiMarkAllNotificationsRead(role?: "user" | "admin"): Promise<void> {
   const endpoint = typeof window !== "undefined"
     ? `/api/notifications`
     : `${getBaseUrl()}/api/notifications`;
   const response = await fetch(endpoint, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ all: true }),
+    body: JSON.stringify({ all: true, ...(role ? { role } : {}) }),
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));

@@ -103,6 +103,9 @@ export function decideOutcome(input: OutcomeInput): Outcome {
         ? { target: "refunded", grantBenefit: false, needsReview: "Refund terdeteksi; tinjau sisa manfaat." }
         : NO_CHANGE;
     case "partial_refund":
+      if (current === "partially_refunded") {
+        return { ...NO_CHANGE, needsReview: "Refund parsial tambahan terdeteksi." };
+      }
       return canTransition(current, "partially_refunded")
         ? { target: "partially_refunded", grantBenefit: false, needsReview: "Refund parsial terdeteksi." }
         : NO_CHANGE;

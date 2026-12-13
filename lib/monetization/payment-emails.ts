@@ -34,16 +34,20 @@ export async function enqueuePaymentEmail(
   type: PaymentEmailType,
   extra: Record<string, unknown> = {}
 ): Promise<void> {
+  const dedupeKey =
+    type === "refund_confirmed" && typeof extra.refundId === "string" && extra.refundId
+      ? `refund_confirmed:${extra.refundId}`
+      : type;
   await client.query(
-    `INSERT INTO payment_email_outbox (order_id, email_type, recipient_email, recipient_name, data)
-     SELECT o.id, $2, u.email, u.name,
+    `INSERT INTO payment_email_outbox (order_id, email_type, dedupe_key, recipient_email, recipient_name, data)
+     SELECT o.id, $2, $3, u.email, u.name,
             jsonb_build_object('productName', o.product_snapshot->>'name',
                                'amountIdr', o.amount_idr,
-                               'kind', o.product_snapshot->>'kind') || $3::jsonb
+                               'kind', o.product_snapshot->>'kind') || $4::jsonb
        FROM orders o JOIN users u ON u.id = o.user_id
       WHERE o.id = $1
-     ON CONFLICT (order_id, email_type) DO NOTHING`,
-    [orderId, type, JSON.stringify(extra)]
+     ON CONFLICT (order_id, dedupe_key) DO NOTHING`,
+    [orderId, type, dedupeKey, JSON.stringify(extra)]
   );
 }
 

@@ -56,21 +56,39 @@ export default function LanggananPage() {
       typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("order_id") : null;
     const stored = urlOrderId || sessionStorage.getItem("eventhub_last_order");
     if (sync && stored) {
-      const res = await fetch(`/api/orders/${stored}?sync=1`, { cache: "no-store" });
-      if (res.ok) {
-        const { order } = await res.json();
-        if (order.status !== "pending") sessionStorage.removeItem("eventhub_last_order");
-      } else if (res.status === 404) {
-        sessionStorage.removeItem("eventhub_last_order");
+      try {
+        const res = await fetch(`/api/orders/${encodeURIComponent(stored)}?sync=1`, { cache: "no-store" });
+        if (res.ok) {
+          const { order } = await res.json();
+          if (order.status !== "pending") sessionStorage.removeItem("eventhub_last_order");
+        } else if (res.status === 404) {
+          sessionStorage.removeItem("eventhub_last_order");
+        }
+      } catch {
+        // Kegagalan sinkronisasi tidak boleh memblokir pemuatan riwayat order.
       }
     }
     await refreshUser();
     const list = await fetch("/api/orders", { cache: "no-store" });
-    if (list.ok) setOrders((await list.json()).orders);
+    if (!list.ok) {
+      const data = await list.json().catch(() => ({}));
+      throw new Error(data.error || "Gagal memuat riwayat pembelian.");
+    }
+    setOrders((await list.json()).orders);
   }, [refreshUser]);
 
   useEffect(() => {
-    if (user?.role === "user") void Promise.resolve().then(() => refresh(true)).catch(() => undefined);
+    const onPageShow = () => setBusySku(null);
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
+
+  useEffect(() => {
+    if (user?.role === "user") {
+      void Promise.resolve()
+        .then(() => refresh(true))
+        .catch((err) => setMessage(err instanceof Error ? err.message : "Gagal memuat riwayat pembelian."));
+    }
   }, [user?.id, user?.role, refresh]);
 
   const buy = async (sku: string) => {

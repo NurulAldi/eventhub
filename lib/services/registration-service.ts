@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { getPool, query, queryOne } from "@/lib/db";
 import { Event, RegisteredEvent } from "@/types";
 import { mapRowToEvent, DatabaseEventRow, syncEventStatuses } from "./event-service";
@@ -91,7 +92,7 @@ export async function registerUserForEvent(
     }
 
     // 3. Validasi status event
-    if (event.status !== "active") {
+    if (!["active", "published"].includes(event.status || "")) {
       throw new RegistrationError(
         "Event tidak dalam status aktif untuk pendaftaran.",
         400
@@ -149,18 +150,36 @@ export async function registerUserForEvent(
       );
     }
 
-    // 9. Buat kode tiket unik
-    const ticketCode = `EVT-${Math.floor(100000 + Math.random() * 900000)}`;
-    const qrCodeMock = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${ticketCode}`;
-
-    // 10. Simpan pendaftaran ke PostgreSQL
-    const insertRegRes = await client.query<RegistrationRow>(
-      `INSERT INTO event_registrations (user_id, event_id, ticket_code, ticket_status, qr_code_mock)
-       VALUES ($1, $2, $3, 'active', $4)
-       RETURNING id, user_id, event_id, ticket_code, ticket_status, qr_code_mock, registered_at`,
-      [userId, eventId, ticketCode, qrCodeMock]
-    );
-    const regRecord = insertRegRes.rows[0];
+    // 9-10. Buat kode tiket unik dengan entropi kriptografis + retry bila terjadi kolisi 23505
+    let regRecord: RegistrationRow | null = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const ticketCode = `EVT-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+      const qrCodeMock = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${ticketCode}`;
+      await client.query("SAVEPOINT insert_ticket");
+      try {
+        const insertRegRes = await client.query<RegistrationRow>(
+          `INSERT INTO event_registrations (user_id, event_id, ticket_code, ticket_status, qr_code_mock)
+           VALUES ($1, $2, $3, 'active', $4)
+           RETURNING id, user_id, event_id, ticket_code, ticket_status, qr_code_mock, registered_at`,
+          [userId, eventId, ticketCode, qrCodeMock]
+        );
+        await client.query("RELEASE SAVEPOINT insert_ticket");
+        regRecord = insertRegRes.rows[0];
+        break;
+      } catch (err) {
+        await client.query("ROLLBACK TO SAVEPOINT insert_ticket");
+        const pgErr = err as { code?: string; constraint?: string; message?: string };
+        const isTicketCodeCollision =
+          pgErr.code === "23505" &&
+          (pgErr.constraint?.includes("ticket_code") || pgErr.message?.includes("ticket_code"));
+        if (!isTicketCodeCollision || attempt === 4) {
+          throw err;
+        }
+      }
+    }
+    if (!regRecord) {
+      throw new RegistrationError("Gagal membuat kode tiket unik.", 500);
+    }
 
     // 11. Tambah registered_count event secara atomik
     const updateEventRes = await client.query<DatabaseEventRow>(
@@ -251,12 +270,17 @@ export async function getUserRegistrations(userId: string): Promise<RegisteredEv
   const rows = await query<RowResult>(sql, [userId]);
 
   return rows.map((row) => {
-    const formattedDate = new Date(row.event_date).toLocaleDateString("id-ID", {
+    const formattedDate = new Date(`${row.event_date}T00:00:00Z`).toLocaleDateString("id-ID", {
       weekday: "long",
       day: "numeric",
       month: "long",
       year: "numeric",
+      timeZone: "UTC",
     });
+    const ticketStatus =
+      row.event_status === "completed" || row.event_status === "cancelled"
+        ? row.event_status
+        : row.ticket_status;
 
     return {
       ticketId: row.ticket_code,
@@ -268,7 +292,7 @@ export async function getUserRegistrations(userId: string): Promise<RegisteredEv
       location: row.event_location,
       eventPrice: Number(row.event_price) || 0,
       registeredAt: row.registered_at.toISOString().slice(0, 10),
-      ticketStatus: row.ticket_status,
+      ticketStatus,
       qrCodeMock:
         row.qr_code_mock ||
         `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${row.ticket_code}`,
@@ -379,12 +403,17 @@ export async function getEventRegistrations(eventId: string): Promise<Array<Regi
   const rows = await query<RowResult>(sql, [eventId]);
 
   return rows.map((row) => {
-    const formattedDate = new Date(row.event_date).toLocaleDateString("id-ID", {
+    const formattedDate = new Date(`${row.event_date}T00:00:00Z`).toLocaleDateString("id-ID", {
       weekday: "long",
       day: "numeric",
       month: "long",
       year: "numeric",
+      timeZone: "UTC",
     });
+    const ticketStatus =
+      row.event_status === "completed" || row.event_status === "cancelled"
+        ? row.event_status
+        : row.ticket_status;
 
     return {
       ticketId: row.ticket_code,
@@ -396,7 +425,7 @@ export async function getEventRegistrations(eventId: string): Promise<Array<Regi
       location: row.event_location,
       eventPrice: Number(row.event_price) || 0,
       registeredAt: row.registered_at.toISOString().slice(0, 10),
-      ticketStatus: row.ticket_status,
+      ticketStatus,
       qrCodeMock:
         row.qr_code_mock ||
         `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${row.ticket_code}`,

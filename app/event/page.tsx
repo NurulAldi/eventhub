@@ -8,6 +8,7 @@ import EventCard from "@/components/EventCard";
 import { apiGetEvents } from "@/lib/api";
 import { Event } from "@/types";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
+import { EVENT_CATEGORIES } from "@/lib/categories";
 
 function FilterCheckbox({
   checked,
@@ -84,7 +85,7 @@ function EventListContent() {
   const [currentPage, setCurrentPage] = useState(1);
   const eventsPerPage = 8;
 
-  const categories = ["Semua Kategori", "Lomba", "Seminar", "Beasiswa", "Workshop", "Organisasi", "Technopreneurship"];
+  const categories = ["Semua Kategori", ...EVENT_CATEGORIES];
   const eventTypes = ["Semua Jenis", "Online", "Offline", "Hybrid"];
   const eventStatuses = ["Semua Status", "Terverifikasi", "Berlangsung"];
 
@@ -94,7 +95,7 @@ function EventListContent() {
       .then(() => {
         if (isMounted) setIsLoading(true);
         return apiGetEvents({
-          category: "Semua",
+          category: appliedCategories.length === 1 ? appliedCategories[0] : "Semua",
           price: appliedPriceFilter,
           sortBy: sortBy,
           search: appliedSearch,
@@ -135,6 +136,7 @@ function EventListContent() {
 
           if (appliedStatus.includes("Berlangsung")) {
             openEvents = openEvents.filter((event) => {
+              if (event.eventType === "information") return false;
               const lifecycle = getEventLifecycleStatus(event);
               return lifecycle.stage === "ongoing";
             });
@@ -199,9 +201,11 @@ function EventListContent() {
   const handleTopSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setCurrentPage(1);
-    setPendingSearch(searchBarInput);
-    if (searchBarInput === appliedSearch) return;
-    setAppliedSearch(searchBarInput);
+    const trimmed = searchBarInput.trim();
+    if (!trimmed) setIsSearchModeActive(false);
+    setPendingSearch(trimmed);
+    if (trimmed === appliedSearch) return;
+    setAppliedSearch(trimmed);
   };
 
   const handleKeywordClick = (kw: string) => {
@@ -371,10 +375,11 @@ function EventListContent() {
                   ))
                 ) : events.length > 0 ? (
                   events.map((evt) => {
-                    const formattedDate = new Date(evt.date).toLocaleDateString("id-ID", {
+                    const formattedDate = new Date(`${evt.date}T00:00:00Z`).toLocaleDateString("id-ID", {
                       day: "numeric",
                       month: "long",
                       year: "numeric",
+                      timeZone: "UTC",
                     });
                     const lifecycle = getEventLifecycleStatus(evt);
                     const deadlineFormatted = evt.registrationDeadline

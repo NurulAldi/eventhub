@@ -14,13 +14,14 @@ import {
 } from "@/lib/event-time";
 import { saveSubmittedEvent } from "@/lib/submissions";
 import { isHttpUrl } from "@/lib/http-url";
+import { EVENT_CATEGORIES } from "@/lib/categories";
 
 const EventLocationPicker = dynamic(() => import("@/components/EventLocationPicker"), {
   ssr: false,
   loading: () => <div className="h-64 w-full rounded-lg border border-[#E4DCCF] bg-[#F7F4EE]" />,
 });
 
-const categories = ["Seminar", "Workshop", "Lomba", "Beasiswa", "Konser & Musik", "Olahraga", "Technopreneurship"];
+const categories = [...EVENT_CATEGORIES];
 const organizerTypes = ["Individu", "Organisasi mahasiswa", "Unit kampus", "Perusahaan", "Komunitas"];
 const participantTargets = [
   "Mahasiswa umum",
@@ -181,6 +182,7 @@ export default function EventSubmissionPage() {
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof typeof form, string>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [editBlockedReason, setEditBlockedReason] = useState<string | null>(null);
   // ID event yang datanya akan diedit, agar form tidak dirender dengan nilai
   // default sebelum data event selesai dimuat.
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
@@ -212,8 +214,16 @@ export default function EventSubmissionPage() {
       if (!eventId) return;
       setEditTargetId(eventId);
       void apiGetEventById(eventId).then((event) => {
-        if (event.status === "rejected") {
-          setError("Pengajuan event yang ditolak tidak dapat diedit.");
+        if (["rejected", "completed", "cancelled"].includes(event.status || "") || Boolean(event.archivedAt)) {
+          const reason = event.archivedAt
+            ? "Event yang telah diarsipkan tidak dapat diedit."
+            : event.status === "rejected"
+              ? "Pengajuan event yang ditolak tidak dapat diedit."
+              : event.status === "completed"
+                ? "Event yang sudah selesai tidak dapat diedit."
+                : "Event yang sudah dibatalkan tidak dapat diedit.";
+          setEditBlockedReason(reason);
+          setError(reason);
           return;
         }
         if (!event.image) {
@@ -294,6 +304,7 @@ export default function EventSubmissionPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (isSubmitting) return;
     setError("");
     setFieldErrors({});
 
@@ -311,6 +322,8 @@ export default function EventSubmissionPage() {
         ["time", "Waktu mulai wajib diisi."],
         ["endTime", "Waktu selesai wajib diisi."],
         ["registrationDeadline", "Deadline pendaftaran wajib diisi."],
+        ["quota", "Kapasitas peserta wajib diisi."],
+        ["price", "Biaya pendaftaran wajib diisi."],
         ["contactPic", "Kontak panitia wajib diisi."]
       );
       if (form.eventMode !== "online") {
@@ -524,7 +537,7 @@ export default function EventSubmissionPage() {
         </h1>
         <p className="mt-2 text-sm text-[#6F7580]">
           {editingEventId
-            ? "Perbarui informasi event Anda. Event yang sudah aktif tetap tampil setelah perubahan disimpan."
+            ? "Perbarui informasi event Anda. Menyimpan perubahan akan mengembalikan event ke antrean review admin sebelum tampil kembali ke publik."
             : "Lengkapi informasi berikut. Pengajuan akan berstatus Menunggu Review sampai disetujui admin."}
         </p>
       </div>
@@ -566,6 +579,18 @@ export default function EventSubmissionPage() {
           </p>
         </div>
       )}
+      {editBlockedReason ? (
+        <div className="bg-[#FFFCF6] border border-red-200 rounded-xl p-6 sm:p-8 flex flex-col items-start gap-4">
+          <p className="text-sm font-semibold text-red-700">{editBlockedReason}</p>
+          <button
+            type="button"
+            onClick={() => router.push("/profil")}
+            className="px-4 py-2 bg-[#315E9E] text-white text-sm font-bold rounded-lg hover:bg-[#244777] transition cursor-pointer"
+          >
+            Kembali ke Profil
+          </button>
+        </div>
+      ) : (
       <form onSubmit={handleSubmit} noValidate className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl p-6 sm:p-8 flex flex-col gap-7">
         <section className="flex flex-col gap-3">
           <h2 className="font-bold text-[#29374A] border-b border-[#E4DCCF] pb-2">Sampul Posting</h2>
@@ -823,8 +848,16 @@ export default function EventSubmissionPage() {
             )}
             {form.eventType === "event" && (
               <>
-                <label className="flex flex-col gap-1">{requiredLabel("Kapasitas peserta")}<input required type="number" min="1" value={form.quota} onChange={(e) => update("quota", e.target.value)} className={fieldClass} /></label>
-                <label className="flex flex-col gap-1">{requiredLabel("Biaya pendaftaran")}<input required type="number" min="0" value={form.price} onChange={(e) => update("price", e.target.value)} className={fieldClass} /></label>
+                <label className="flex flex-col gap-1">
+                  {requiredLabel("Kapasitas peserta")}
+                  <input required type="number" min="1" value={form.quota} onChange={(e) => update("quota", e.target.value)} className={getFieldClass("quota")} />
+                  {fieldErrors.quota && <p className="text-xs text-red-600 font-medium">{fieldErrors.quota}</p>}
+                </label>
+                <label className="flex flex-col gap-1">
+                  {requiredLabel("Biaya pendaftaran")}
+                  <input required type="number" min="0" value={form.price} onChange={(e) => update("price", e.target.value)} className={getFieldClass("price")} />
+                  {fieldErrors.price && <p className="text-xs text-red-600 font-medium">{fieldErrors.price}</p>}
+                </label>
               </>
             )}
             {form.eventType === "event" && (["facilities", "requirements"] as const).map((field) => (
@@ -852,6 +885,7 @@ export default function EventSubmissionPage() {
           <button type="submit" disabled={isSubmitting} className="px-5 py-2 bg-[#315E9E] text-white rounded-md text-sm font-bold disabled:opacity-50">{isSubmitting ? "Mengirim..." : "Kirim Pengajuan"}</button>
         </div>
       </form>
+      )}
     </main>
   );
 }
