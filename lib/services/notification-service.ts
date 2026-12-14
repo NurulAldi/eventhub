@@ -179,16 +179,6 @@ export async function markAllNotificationsRead(
   );
 }
 
-function daysUntil(date: string) {
-  const [year, month, day] = date.split("-").map(Number);
-  if (![year, month, day].every(Number.isFinite)) return Number.NaN;
-
-  const targetDay = Date.UTC(year, month - 1, day);
-  const now = new Date();
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((targetDay - today) / 86400000);
-}
-
 /**
  * Menyinkronkan notifikasi pengguna di database sesuai preferensi dan data event terbaru
  */

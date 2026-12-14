@@ -245,26 +245,39 @@ function EventSubmissionContent() {
   useEffect(() => {
     const previousEditId = prevEditIdRef.current;
     prevEditIdRef.current = editId;
+    let isMounted = true;
 
     if (!editId) {
       if (previousEditId !== null) {
-        resetSubmissionForm();
+        void Promise.resolve().then(() => {
+          if (isMounted) resetSubmissionForm();
+        });
       }
-      return;
+      return () => {
+        isMounted = false;
+      };
     }
 
-    if (isAuthLoading || !user?.id || user.role !== "user") return;
-    let isMounted = true;
+    if (isAuthLoading || !user?.id || user.role !== "user") {
+      return () => {
+        isMounted = false;
+      };
+    }
     const currentUserId = user.id;
-    setEditingEventId(null);
-    setPendingImageFile(undefined);
-    setPendingDescriptionFiles({});
-    setEditTargetId(editId);
-    setEditBlockedReason(null);
-    setError("");
 
-    void apiGetEventById(editId).then((event) => {
-      if (!isMounted) return;
+    void Promise.resolve()
+      .then(() => {
+        if (!isMounted) return null;
+        setEditingEventId(null);
+        setPendingImageFile(undefined);
+        setPendingDescriptionFiles({});
+        setEditTargetId(editId);
+        setEditBlockedReason(null);
+        setError("");
+        return apiGetEventById(editId);
+      })
+      .then((event) => {
+        if (!isMounted || !event) return;
       if (event.createdBy && event.createdBy !== currentUserId) {
         const reason = "Anda tidak memiliki izin untuk mengedit pengajuan event ini.";
         setEditBlockedReason(reason);

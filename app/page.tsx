@@ -416,7 +416,6 @@ function HomePageContent() {
               ) : ongoingEvents.length > 0 ? (
                 <div className="flex flex-col gap-3">
                   {ongoingEvents.map((evt) => {
-                    const lifecycle = getEventLifecycleStatus(evt);
                     const eventDate = evt.date
                       ? new Date(`${evt.date}T00:00:00`)
                       : null;
