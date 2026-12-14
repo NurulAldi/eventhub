@@ -14,7 +14,7 @@ import {
   type CreateEventDTO,
 } from "@/lib/services/event-service";
 import { registerUserForEvent, RegistrationError } from "@/lib/services/registration-service";
-import { authErrorResponse, getCurrentUser, requireAdmin, requireUser } from "@/lib/auth";
+import { authErrorResponse, getCurrentUser, requireUser } from "@/lib/auth";
 import { updateEventSchema, registerTicketSchema, formatZodError } from "@/lib/validations";
 import { getEventSubmissionWindowError } from "@/lib/event-time";
 
@@ -104,6 +104,12 @@ export async function PATCH(
       if (existing.archivedAt) {
         return NextResponse.json(
           { error: "Event yang telah diarsipkan tidak dapat diedit." },
+          { status: 409 }
+        );
+      }
+      if (existing.listingExpiresAt) {
+        return NextResponse.json(
+          { error: "Event atau informasi dalam status Diperpanjang tidak dapat diedit." },
           { status: 409 }
         );
       }
@@ -240,7 +246,7 @@ export async function DELETE(
   { params }: RouteContext
 ) {
   try {
-    await requireAdmin();
+    const user = await requireUser();
     const { id } = await params;
 
     if (!id) {
@@ -248,6 +254,22 @@ export async function DELETE(
         { error: "Parameter ID event tidak valid." },
         { status: 400 }
       );
+    }
+
+    if (user.role !== "admin") {
+      const existing = await getEventById(id);
+      if (!existing) {
+        return NextResponse.json(
+          { error: `Event dengan ID '${id}' tidak ditemukan.` },
+          { status: 404 }
+        );
+      }
+      if (existing.createdBy !== user.id) {
+        return NextResponse.json(
+          { error: "Anda hanya dapat menghapus event milik sendiri." },
+          { status: 403 }
+        );
+      }
     }
 
     const deleted = await deleteEvent(id);

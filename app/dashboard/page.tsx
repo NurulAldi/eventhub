@@ -8,6 +8,7 @@ import { Event, EventStatus } from "@/types";
 import { EVENT_CATEGORIES } from "@/lib/categories";
 import { useAuth } from "@/context/AuthContext";
 import { isHttpUrl } from "@/lib/http-url";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -28,9 +29,32 @@ export default function AdminDashboardPage() {
       ? viewDetailEvent.registrationUrl
       : null;
   const [revisionNote, setRevisionNote] = useState<{ event: Event; note: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Event | null>(null);
+  const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [updatingStatusIds, setUpdatingStatusIds] = useState<Set<string>>(() => new Set());
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const reqSeqRef = useRef(0);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showFeedback = (type: "success" | "error", message: string) => {
+    setFeedback({ type, message });
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 4500);
+  };
 
   const loadAdminData = () => {
     const seq = ++reqSeqRef.current;
@@ -103,17 +127,34 @@ export default function AdminDashboardPage() {
     return matchesSearch && matchesCategory && matchesStatus;
   });
 
-  // Action: Delete Event (API)
-  const handleDeleteEvent = async (id: string, title: string) => {
+  // Action: Open Delete Event Confirmation
+  const handleDeleteEvent = (event: Event) => {
+    if (deletingIds.has(event.id)) return;
+    setDeleteStep(1);
+    setDeleteTarget(event);
+  };
+
+  // Action: Confirm Delete Event (API)
+  const confirmDeleteEvent = async () => {
+    if (!deleteTarget) return;
+    if (Boolean(deleteTarget.listingExpiresAt) && deleteStep === 1) {
+      setDeleteStep(2);
+      return;
+    }
+    const { id, title } = deleteTarget;
     if (deletingIds.has(id)) return;
-    if (!confirm(`Apakah Anda yakin ingin menghapus event "${title}" dari database?`)) return;
     setDeletingIds((prev) => new Set(prev).add(id));
     try {
       await apiDeleteEvent(id);
       setEventList((prev) => prev.filter((e) => e.id !== id));
-      alert(`Event "${title}" berhasil dihapus.`);
+      setViewDetailEvent((current) => (current?.id === id ? null : current));
+      setDeleteTarget(null);
+      setDeleteStep(1);
+      showFeedback("success", `Event "${title}" berhasil dihapus.`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Gagal menghapus event.");
+      setDeleteTarget(null);
+      setDeleteStep(1);
+      showFeedback("error", err instanceof Error ? err.message : "Gagal menghapus event.");
     } finally {
       setDeletingIds((prev) => {
         const next = new Set(prev);
@@ -131,7 +172,7 @@ export default function AdminDashboardPage() {
       setEventList((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       setViewDetailEvent((current) => current?.id === updated.id ? updated : current);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Gagal mengubah status event.");
+      showFeedback("error", err instanceof Error ? err.message : "Gagal mengubah status event.");
     } finally {
       setUpdatingStatusIds((prev) => {
         const next = new Set(prev);
@@ -181,9 +222,9 @@ export default function AdminDashboardPage() {
 
       setRevisionNote(null);
       setViewDetailEvent(null);
-      alert("Status berhasil diubah menjadi 'Revisi' dan catatan telah disimpan.");
+      showFeedback("success", "Status berhasil diubah menjadi 'Revisi' dan catatan telah disimpan.");
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Gagal menyimpan catatan perbaikan.");
+      showFeedback("error", err instanceof Error ? err.message : "Gagal menyimpan catatan perbaikan.");
     } finally {
       setUpdatingStatusIds((prev) => {
         const next = new Set(prev);
@@ -263,6 +304,27 @@ export default function AdminDashboardPage() {
           Segarkan Data
         </button>
       </div>
+
+      {feedback && (
+        <div
+          role={feedback.type === "error" ? "alert" : "status"}
+          className={`p-4 rounded-lg text-xs font-semibold flex items-center justify-between shadow-xs border ${
+            feedback.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-700"
+          }`}
+        >
+          <span>{feedback.type === "success" ? "✓" : "!"} {feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="hover:opacity-70 cursor-pointer ml-3"
+            aria-label="Tutup notifikasi"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm flex items-center justify-between">
@@ -435,23 +497,30 @@ export default function AdminDashboardPage() {
                             : `${evt.registeredCount || 0} / ${evt.quota || 100}`}
                         </td>
                         <td className="py-3 px-4 text-center">
-                          {isLifecycleStatus ? (
-                            <span className={`inline-flex items-center rounded-md border px-2 py-1 text-xs font-semibold ${statusColors[currentStatus]}`}>
-                              {statusLabels[currentStatus]}
-                            </span>
-                          ) : (
-                            <select
-                              aria-label={`Ubah status ${evt.title}`}
-                              value={reviewStatus}
-                              disabled={updatingStatusIds.has(evt.id)}
-                              onChange={(e) => handleStatusSelect(evt, e.target.value as EventStatus)}
-                              className={`inline-flex max-w-44 items-center rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 ${statusColors[reviewStatus] || statusColors.pending_review}`}
-                            >
-                              {editableStatuses.map((status) => (
-                                <option key={status.value} value={status.value}>{status.label}</option>
-                              ))}
-                            </select>
-                          )}
+                          <div className="inline-flex flex-col items-center gap-1">
+                            {isLifecycleStatus ? (
+                              <span className={`inline-flex items-center rounded-md border px-2 py-1 text-xs font-semibold ${statusColors[currentStatus]}`}>
+                                {statusLabels[currentStatus]}
+                              </span>
+                            ) : (
+                              <select
+                                aria-label={`Ubah status ${evt.title}`}
+                                value={reviewStatus}
+                                disabled={updatingStatusIds.has(evt.id)}
+                                onChange={(e) => handleStatusSelect(evt, e.target.value as EventStatus)}
+                                className={`inline-flex max-w-44 items-center rounded-md border px-2 py-1 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 ${statusColors[reviewStatus] || statusColors.pending_review}`}
+                              >
+                                {editableStatuses.map((status) => (
+                                  <option key={status.value} value={status.value}>{status.label}</option>
+                                ))}
+                              </select>
+                            )}
+                            {Boolean(evt.listingExpiresAt) && (
+                              <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                                Diperpanjang
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
@@ -465,7 +534,7 @@ export default function AdminDashboardPage() {
                             <button
                               type="button"
                               disabled={deletingIds.has(evt.id)}
-                              onClick={() => handleDeleteEvent(evt.id, evt.title)}
+                              onClick={() => handleDeleteEvent(evt)}
                               className="px-2 py-1 text-xs font-semibold text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition cursor-pointer disabled:cursor-wait disabled:opacity-50"
                             >
                               {deletingIds.has(evt.id) ? "Menghapus..." : "Hapus"}
@@ -760,6 +829,58 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       )}
+      {/* Pop-up Konfirmasi Hapus Event (2 langkah jika status Diperpanjang) */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteStep(1);
+        }}
+        onConfirm={confirmDeleteEvent}
+        variant={
+          deleteTarget?.listingExpiresAt && deleteStep === 1
+            ? "warning"
+            : "danger"
+        }
+        title={
+          deleteTarget?.listingExpiresAt
+            ? deleteStep === 1
+              ? "Hapus Event Status Diperpanjang? (1/2)"
+              : "Konfirmasi Akhir Penghapusan (2/2)"
+            : "Hapus Event dari Database?"
+        }
+        description={
+          deleteTarget?.listingExpiresAt
+            ? deleteStep === 1
+              ? "Event atau informasi ini sedang dalam status Diperpanjang. Menghapusnya akan menghentikan masa tayang aktif yang telah diperpanjang."
+              : "Apakah Anda benar-benar yakin ingin menghapus permanen event/informasi berstatus Diperpanjang ini dari database?"
+            : "Event yang dihapus akan hilang dari daftar publik, pencarian, serta dashboard admin."
+        }
+        subject={
+          deleteTarget
+            ? {
+                label: `${deleteTarget.category} · ${deleteTarget.date}${
+                  deleteTarget.listingExpiresAt ? " · Status: Diperpanjang" : ""
+                }`,
+                title: deleteTarget.title,
+                subtitle: `Penyelenggara: ${deleteTarget.organizer} (ID #${deleteTarget.id})`,
+              }
+            : undefined
+        }
+        warningText={
+          deleteTarget?.listingExpiresAt && deleteStep === 1
+            ? "Diperlukan dua kali konfirmasi untuk menghapus event/informasi yang sedang dalam status Diperpanjang."
+            : "Tindakan ini bersifat permanen dan tidak dapat dibatalkan setelah dikonfirmasi."
+        }
+        confirmLabel={
+          deleteTarget?.listingExpiresAt && deleteStep === 1
+            ? "Lanjutkan Konfirmasi"
+            : "Ya, Hapus Event"
+        }
+        cancelLabel="Batal"
+        isLoading={deleteTarget ? deletingIds.has(deleteTarget.id) : false}
+        loadingLabel="Menghapus..."
+      />
     </main>
   );
 }

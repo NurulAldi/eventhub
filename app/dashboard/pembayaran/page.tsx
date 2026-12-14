@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 interface Summary {
   windowDays: number;
@@ -44,6 +45,13 @@ interface Detail {
 interface ActiveAccess { userId: string; name: string; email: string; source: string; expiresAt: string }
 interface AdminUserLite { id: string; name: string; email: string }
 
+type PaymentModalState =
+  | { kind: "refund"; order: OrderRow; reason: string; amount: string; revokeBenefit: boolean }
+  | { kind: "resolve_review"; orderId: string; note: string }
+  | { kind: "confirm_manual_refund"; orderId: string; refundId: string; providerRef: string }
+  | { kind: "reject_refund"; orderId: string; refundId: string; note: string }
+  | { kind: "revoke_access"; access: ActiveAccess; note: string };
+
 const rupiah = (v: number) => `Rp${v.toLocaleString("id-ID")}`;
 const fmt = (iso: string) => new Date(iso).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
 const STATUSES = ["pending", "paid", "failed", "cancelled", "expired", "paid_late", "refund_pending", "partially_refunded", "refunded", "disputed"];
@@ -78,6 +86,8 @@ export default function PembayaranPage() {
   const [grantUser, setGrantUser] = useState("");
   const [grantDays, setGrantDays] = useState(30);
   const [grantNote, setGrantNote] = useState("");
+  const [paymentModal, setPaymentModal] = useState<PaymentModalState | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
 
@@ -149,9 +159,8 @@ export default function PembayaranPage() {
       });
   };
 
-  const act = async (orderId: string, body: Record<string, unknown>, confirmText?: string) => {
-    if (busy) return;
-    if (confirmText && !window.confirm(confirmText)) return;
+  const act = async (orderId: string, body: Record<string, unknown>) => {
+    if (busy) return false;
     setBusy(true);
     setMsg("");
     try {
@@ -173,10 +182,12 @@ export default function PembayaranPage() {
       }
       reload();
       await open(orderId, { preserveMsg: true });
+      return true;
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Gagal.");
       reload();
       await open(orderId, { preserveMsg: true });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -184,26 +195,92 @@ export default function PembayaranPage() {
 
   const doRefund = (o: OrderRow) => {
     if (busy) return;
-    const reason = window.prompt("Alasan refund (wajib, minimal 5 karakter, dicatat di audit):");
-    if (reason === null) return;
-    const trimmedReason = reason.trim();
-    if (trimmedReason.length < 5) {
-      setMsg("Alasan refund wajib diisi minimal 5 karakter.");
+    setModalError(null);
+    setPaymentModal({ kind: "refund", order: o, reason: "", amount: "", revokeBenefit: true });
+  };
+
+  const handleConfirmPaymentModal = async () => {
+    if (!paymentModal || busy) return;
+    setModalError(null);
+
+    if (paymentModal.kind === "refund") {
+      const trimmedReason = paymentModal.reason.trim();
+      if (trimmedReason.length < 5) {
+        setModalError("Alasan refund wajib diisi minimal 5 karakter.");
+        return;
+      }
+      const trimmedAmount = paymentModal.amount.trim();
+      if (trimmedAmount && (!/^\d+$/.test(trimmedAmount) || Number(trimmedAmount) < 1)) {
+        setModalError("Nominal refund harus berupa angka bulat minimal 1 tanpa pemisah.");
+        return;
+      }
+      const ok = await act(paymentModal.order.id, {
+        action: "refund",
+        reason: trimmedReason,
+        revokeBenefit: paymentModal.revokeBenefit,
+        ...(trimmedAmount ? { amountIdr: Number(trimmedAmount) } : {}),
+      });
+      if (ok) setPaymentModal(null);
       return;
     }
-    const partial = window.prompt(`Nominal refund (kosongkan untuk sisa penuh). Order ${rupiah(o.amountIdr)}, sudah direfund ${rupiah(o.refundedIdr)}:`);
-    if (partial === null) return;
-    const trimmed = partial.trim();
-    if (trimmed && (!/^\d+$/.test(trimmed) || Number(trimmed) < 1)) {
-      setMsg("Nominal refund harus berupa angka bulat minimal 1 tanpa pemisah.");
+
+    if (paymentModal.kind === "resolve_review") {
+      const note = paymentModal.note.trim();
+      if (!note) {
+        setModalError("Catatan penyelesaian peninjauan wajib diisi.");
+        return;
+      }
+      const ok = await act(paymentModal.orderId, { action: "resolve_review", note });
+      if (ok) setPaymentModal(null);
       return;
     }
-    const revoke = window.confirm("Cabut manfaat (akses posting/promosi) jika refund penuh? OK = cabut, Batal = pertahankan.");
-    void act(
-      o.id,
-      { action: "refund", reason: trimmedReason, revokeBenefit: revoke, ...(trimmed ? { amountIdr: Number(trimmed) } : {}) },
-      "Refund akan dikirim ke Midtrans dan tidak dapat dibatalkan setelah dikonfirmasi. Lanjutkan?"
-    );
+
+    if (paymentModal.kind === "confirm_manual_refund") {
+      const ref = paymentModal.providerRef.trim();
+      if (!ref) {
+        setModalError("Referensi refund dari dashboard Midtrans wajib diisi.");
+        return;
+      }
+      const ok = await act(paymentModal.orderId, {
+        action: "confirm_manual_refund",
+        refundId: paymentModal.refundId,
+        providerRef: ref,
+      });
+      if (ok) setPaymentModal(null);
+      return;
+    }
+
+    if (paymentModal.kind === "reject_refund") {
+      const note = paymentModal.note.trim();
+      if (!note) {
+        setModalError("Alasan penolakan/pembatalan wajib diisi.");
+        return;
+      }
+      const ok = await act(paymentModal.orderId, {
+        action: "reject_refund",
+        refundId: paymentModal.refundId,
+        note,
+      });
+      if (ok) setPaymentModal(null);
+      return;
+    }
+
+    if (paymentModal.kind === "revoke_access") {
+      setBusy(true);
+      try {
+        await post("/api/admin/entitlements", {
+          userId: paymentModal.access.userId,
+          note: paymentModal.note.trim(),
+        }, "DELETE");
+        setMsg("Akses dicabut.");
+        setPaymentModal(null);
+        reload();
+      } catch (e) {
+        setModalError(e instanceof Error ? e.message : "Gagal mencabut akses.");
+      } finally {
+        setBusy(false);
+      }
+    }
   };
 
   if (isAuthLoading || user?.role !== "admin") {
@@ -303,8 +380,8 @@ export default function PembayaranPage() {
                   <button
                     disabled={busy}
                     onClick={() => {
-                      const note = window.prompt("Catatan penyelesaian peninjauan (wajib):");
-                      if (note) void act(detail.order.id, { action: "resolve_review", note });
+                      setModalError(null);
+                      setPaymentModal({ kind: "resolve_review", orderId: detail.order.id, note: "" });
                     }}
                     className="rounded-md border px-3 py-1.5 disabled:opacity-50"
                   >
@@ -325,12 +402,12 @@ export default function PembayaranPage() {
                           <span className="flex flex-wrap gap-2 mt-1">
                             <button disabled={busy} className="underline disabled:opacity-50" onClick={() => act(detail.order.id, { action: "retry_refund", refundId: r.id })}>Coba kirim ulang ke Midtrans</button>
                             <button disabled={busy} className="underline disabled:opacity-50" onClick={() => {
-                              const ref = window.prompt("Referensi refund dari dashboard Midtrans:");
-                              if (ref) void act(detail.order.id, { action: "confirm_manual_refund", refundId: r.id, providerRef: ref }, "Pastikan refund benar-benar sudah diproses di Midtrans. Lanjutkan?");
+                              setModalError(null);
+                              setPaymentModal({ kind: "confirm_manual_refund", orderId: detail.order.id, refundId: r.id, providerRef: "" });
                             }}>Konfirmasi refund manual</button>
                             <button disabled={busy} className="underline disabled:opacity-50" onClick={() => {
-                              const note = window.prompt("Alasan menolak/membatalkan permintaan refund:");
-                              if (note) void act(detail.order.id, { action: "reject_refund", refundId: r.id, note });
+                              setModalError(null);
+                              setPaymentModal({ kind: "reject_refund", orderId: detail.order.id, refundId: r.id, note: "" });
                             }}>Batalkan permintaan</button>
                           </span>
                         )}
@@ -395,13 +472,8 @@ export default function PembayaranPage() {
                     <td>
                       <button disabled={busy} className="underline text-red-700 disabled:opacity-50" onClick={() => {
                         if (busy) return;
-                        const note = window.prompt("Alasan mencabut akses:");
-                        if (note === null) return;
-                        setBusy(true);
-                        void post("/api/admin/entitlements", { userId: a.userId, note }, "DELETE")
-                          .then(() => { setMsg("Akses dicabut."); reload(); })
-                          .catch((e) => setMsg(e.message))
-                          .finally(() => setBusy(false));
+                        setModalError(null);
+                        setPaymentModal({ kind: "revoke_access", access: a, note: "" });
                       }}>Cabut</button>
                     </td>
                   </tr>
@@ -412,6 +484,183 @@ export default function PembayaranPage() {
           </div>
         </>
       )}
+
+      {/* Pop-up Konfirmasi & Input Aksi Pembayaran / Akses */}
+      <ConfirmDialog
+        open={Boolean(paymentModal)}
+        onClose={() => {
+          setPaymentModal(null);
+          setModalError(null);
+        }}
+        onConfirm={handleConfirmPaymentModal}
+        variant={
+          paymentModal?.kind === "refund" ||
+          paymentModal?.kind === "reject_refund" ||
+          paymentModal?.kind === "revoke_access"
+            ? "danger"
+            : paymentModal?.kind === "confirm_manual_refund"
+            ? "warning"
+            : "primary"
+        }
+        title={
+          paymentModal?.kind === "refund"
+            ? "Proses Refund Pembayaran"
+            : paymentModal?.kind === "resolve_review"
+            ? "Selesaikan Peninjauan Order"
+            : paymentModal?.kind === "confirm_manual_refund"
+            ? "Konfirmasi Refund Manual"
+            : paymentModal?.kind === "reject_refund"
+            ? "Batalkan Permintaan Refund"
+            : paymentModal?.kind === "revoke_access"
+            ? "Cabut Akses Posting?"
+            : ""
+        }
+        description={
+          paymentModal?.kind === "refund"
+            ? "Masukkan alasan audit dan nominal refund. Kosongkan nominal untuk mengembalikan sisa pembayaran penuh."
+            : paymentModal?.kind === "resolve_review"
+            ? "Catat hasil peninjauan agar order dapat ditandai selesai ditinjau."
+            : paymentModal?.kind === "confirm_manual_refund"
+            ? "Masukkan nomor referensi refund dari dashboard Midtrans."
+            : paymentModal?.kind === "reject_refund"
+            ? "Permintaan refund yang dibatalkan tidak akan diproses ke Midtrans."
+            : paymentModal?.kind === "revoke_access"
+            ? "Pengguna tidak lagi memiliki akses posting aktif setelah pencabutan ini."
+            : undefined
+        }
+        subject={
+          paymentModal?.kind === "refund"
+            ? {
+                label: `Order #${paymentModal.order.id}`,
+                title: `${paymentModal.order.productName} · ${rupiah(paymentModal.order.amountIdr)}`,
+                subtitle: `Sudah direfund: ${rupiah(paymentModal.order.refundedIdr)} · ${paymentModal.order.userEmail}`,
+              }
+            : paymentModal?.kind === "revoke_access"
+            ? {
+                label: paymentModal.access.source,
+                title: paymentModal.access.name,
+                subtitle: paymentModal.access.email,
+              }
+            : undefined
+        }
+        warningText={
+          paymentModal?.kind === "refund"
+            ? "Refund akan dikirim ke Midtrans dan tidak dapat dibatalkan setelah dikonfirmasi."
+            : paymentModal?.kind === "confirm_manual_refund"
+            ? "Pastikan refund benar-benar sudah diproses di dashboard Midtrans sebelum melanjutkan."
+            : undefined
+        }
+        errorMessage={modalError}
+        confirmLabel={
+          paymentModal?.kind === "refund"
+            ? "Kirim Refund"
+            : paymentModal?.kind === "resolve_review"
+            ? "Simpan & Tandai Selesai"
+            : paymentModal?.kind === "confirm_manual_refund"
+            ? "Konfirmasi Manual"
+            : paymentModal?.kind === "reject_refund"
+            ? "Batalkan Refund"
+            : "Ya, Cabut Akses"
+        }
+        cancelLabel="Batal"
+        isLoading={busy}
+        loadingLabel="Memproses..."
+      >
+        {paymentModal?.kind === "refund" && (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-bold text-[#29374A]">
+                Alasan refund * <span className="font-normal text-[#6F7580]">(min. 5 karakter)</span>
+              </label>
+              <textarea
+                rows={2}
+                value={paymentModal.reason}
+                onChange={(e) => setPaymentModal({ ...paymentModal, reason: e.target.value })}
+                placeholder="Contoh: Permintaan pembatalan dari penyelenggara..."
+                className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-bold text-[#29374A]">
+                Nominal refund (Rp) <span className="font-normal text-[#6F7580]">(opsional)</span>
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={paymentModal.amount}
+                onChange={(e) => setPaymentModal({ ...paymentModal, amount: e.target.value })}
+                placeholder={`Kosongkan untuk sisa penuh (${rupiah(Math.max(0, paymentModal.order.amountIdr - paymentModal.order.refundedIdr))})`}
+                className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-[#29374A] cursor-pointer select-none pt-0.5">
+              <input
+                type="checkbox"
+                checked={paymentModal.revokeBenefit}
+                onChange={(e) => setPaymentModal({ ...paymentModal, revokeBenefit: e.target.checked })}
+                className="mt-0.5 rounded border-[#E4DCCF] text-[#244777]"
+              />
+              <span>Cabut manfaat (akses posting/promosi) jika refund penuh</span>
+            </label>
+          </div>
+        )}
+
+        {paymentModal?.kind === "resolve_review" && (
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-bold text-[#29374A]">Catatan penyelesaian peninjauan *</label>
+            <textarea
+              rows={3}
+              value={paymentModal.note}
+              onChange={(e) => setPaymentModal({ ...paymentModal, note: e.target.value })}
+              placeholder="Tuliskan hasil verifikasi atau tindak lanjut..."
+              className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+            />
+          </div>
+        )}
+
+        {paymentModal?.kind === "confirm_manual_refund" && (
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-bold text-[#29374A]">Referensi refund Midtrans *</label>
+            <input
+              type="text"
+              value={paymentModal.providerRef}
+              onChange={(e) => setPaymentModal({ ...paymentModal, providerRef: e.target.value })}
+              placeholder="Masukkan ID/referensi refund dari Midtrans..."
+              className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+            />
+          </div>
+        )}
+
+        {paymentModal?.kind === "reject_refund" && (
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-bold text-[#29374A]">Alasan pembatalan *</label>
+            <textarea
+              rows={3}
+              value={paymentModal.note}
+              onChange={(e) => setPaymentModal({ ...paymentModal, note: e.target.value })}
+              placeholder="Jelaskan alasan menolak atau membatalkan permintaan refund..."
+              className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+            />
+          </div>
+        )}
+
+        {paymentModal?.kind === "revoke_access" && (
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-bold text-[#29374A]">
+              Alasan mencabut akses <span className="font-normal text-[#6F7580]">(opsional)</span>
+            </label>
+            <textarea
+              rows={2}
+              value={paymentModal.note}
+              onChange={(e) => setPaymentModal({ ...paymentModal, note: e.target.value })}
+              placeholder="Tuliskan alasan pencabutan akses untuk catatan audit..."
+              className="w-full px-3 py-2 text-xs bg-[#F7F4EE] border border-[#E4DCCF] rounded-lg focus:bg-[#FFFCF6] focus:outline-none focus:border-[#315E9E]"
+            />
+          </div>
+        )}
+      </ConfirmDialog>
     </main>
   );
 }

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,6 +17,7 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,11 +134,7 @@ export default function LoginPage() {
               </label>
               <button
                 type="button"
-                onClick={() =>
-                  alert(
-                    "Fitur reset kata sandi mandiri belum tersedia. Silakan hubungi administrator EventHub untuk bantuan pemulihan akun."
-                  )
-                }
+                onClick={() => setShowForgotModal(true)}
                 className="text-xs text-[#6F7580] hover:text-[#29374A] cursor-pointer"
               >
                 Lupa Password?
@@ -170,6 +168,17 @@ export default function LoginPage() {
           </Link>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={showForgotModal}
+        onClose={() => setShowForgotModal(false)}
+        onConfirm={() => setShowForgotModal(false)}
+        variant="info"
+        title="Bantuan Pemulihan Akun"
+        description="Fitur reset kata sandi mandiri belum tersedia saat ini. Silakan hubungi administrator EventHub untuk bantuan pemulihan akun Anda."
+        confirmLabel="Mengerti"
+        hideCancel
+      />
     </div>
   );
 }

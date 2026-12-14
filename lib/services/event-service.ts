@@ -1152,6 +1152,14 @@ export async function deleteEvent(id: string): Promise<boolean> {
       [id]
     );
     storageObjectPaths = assetsResult.rows.map((asset) => asset.object_path);
+    await client.query(
+      `UPDATE orders SET event_id = NULL WHERE event_id = $1`,
+      [id]
+    );
+    await client.query(
+      `DELETE FROM event_promotions WHERE event_id = $1`,
+      [id]
+    );
     await client.query("DELETE FROM events WHERE id = $1", [id]);
     await client.query("COMMIT");
     transactionOpen = false;

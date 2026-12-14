@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { apiGetAdminUsers, apiUpdateAdminUser, apiDeleteAdminUser } from "@/lib/api";
 import type { AdminUser } from "@/types";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 export default function AdminUsersPage() {
   const router = useRouter();
@@ -22,6 +23,12 @@ export default function AdminUsersPage() {
   // Action states
   const [isSaving, setIsSaving] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
+  const [actionErrorMsg, setActionErrorMsg] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: "toggle"; user: AdminUser }
+    | { type: "delete"; user: AdminUser }
+    | null
+  >(null);
 
   const reqSeqRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
@@ -144,46 +151,42 @@ export default function AdminUsersPage() {
   const inactiveUsersCount = totalUsersCount - activeUsersCount;
   const totalEventsCreated = users.reduce((acc, curr) => acc + (curr.createdEventsCount || 0), 0);
 
-  // Toggle user active status
-  const handleToggleStatus = async (targetUser: AdminUser) => {
+  // Toggle user active status (open confirmation)
+  const handleToggleStatus = (targetUser: AdminUser) => {
     if (isSaving) return;
-    const nextStatus = !targetUser.isActive;
-    const actionName = nextStatus ? "mengaktifkan" : "menonaktifkan";
-
-    if (!confirm(`Apakah Anda yakin ingin ${actionName} akun "${targetUser.name}"?`)) {
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      const updated = await apiUpdateAdminUser(targetUser.id, { isActive: nextStatus });
-      setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updated : u)));
-      showNotification(`Akun "${targetUser.name}" berhasil di${nextStatus ? "aktifkan" : "nonaktifkan"}.`);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Gagal mengubah status akun.");
-    } finally {
-      setIsSaving(false);
-    }
+    setActionErrorMsg(null);
+    setConfirmAction({ type: "toggle", user: targetUser });
   };
 
-  // Delete user
-  const handleDeleteUser = async (targetUser: AdminUser) => {
+  // Delete user (open confirmation)
+  const handleDeleteUser = (targetUser: AdminUser) => {
     if (isSaving) return;
-    if (
-      !confirm(
-        `PERINGATAN: Apakah Anda yakin ingin menghapus akun pengguna "${targetUser.name}" (${targetUser.email}) secara permanen dari sistem?`
-      )
-    ) {
-      return;
-    }
+    setActionErrorMsg(null);
+    setConfirmAction({ type: "delete", user: targetUser });
+  };
 
+  // Execute confirmed action
+  const executeConfirmedAction = async () => {
+    if (!confirmAction || isSaving) return;
+    const { type, user: targetUser } = confirmAction;
     setIsSaving(true);
+    setActionErrorMsg(null);
     try {
-      await apiDeleteAdminUser(targetUser.id);
-      setUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
-      showNotification(`Pengguna "${targetUser.name}" berhasil dihapus.`);
+      if (type === "toggle") {
+        const nextStatus = !targetUser.isActive;
+        const updated = await apiUpdateAdminUser(targetUser.id, { isActive: nextStatus });
+        setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updated : u)));
+        setConfirmAction(null);
+        showNotification(`Akun "${targetUser.name}" berhasil di${nextStatus ? "aktifkan" : "nonaktifkan"}.`);
+      } else {
+        await apiDeleteAdminUser(targetUser.id);
+        setUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+        setConfirmAction(null);
+        showNotification(`Pengguna "${targetUser.name}" berhasil dihapus.`);
+      }
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Gagal menghapus pengguna.");
+      const fallback = type === "toggle" ? "Gagal mengubah status akun." : "Gagal menghapus pengguna.";
+      setActionErrorMsg(err instanceof Error ? err.message : fallback);
     } finally {
       setIsSaving(false);
     }
@@ -497,6 +500,62 @@ export default function AdminUsersPage() {
           )}
 </div>
       </div>
+
+      {/* Pop-up Konfirmasi Aksi Pengguna */}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onClose={() => {
+          setConfirmAction(null);
+          setActionErrorMsg(null);
+        }}
+        onConfirm={executeConfirmedAction}
+        variant={
+          confirmAction?.type === "delete"
+            ? "danger"
+            : confirmAction?.user.isActive
+            ? "warning"
+            : "primary"
+        }
+        title={
+          confirmAction?.type === "delete"
+            ? "Hapus Akun Pengguna?"
+            : confirmAction?.user.isActive
+            ? "Nonaktifkan Akun Pengguna?"
+            : "Aktifkan Kembali Akun?"
+        }
+        description={
+          confirmAction?.type === "delete"
+            ? "Akun beserta aksesnya akan dihapus dari sistem EventHub."
+            : confirmAction?.user.isActive
+            ? "Pengguna tidak akan dapat masuk ke sistem selama akun dinonaktifkan."
+            : "Pengguna akan dapat masuk dan menggunakan fitur EventHub kembali."
+        }
+        subject={
+          confirmAction
+            ? {
+                label: confirmAction.user.university || "Pengguna EventHub",
+                title: confirmAction.user.name,
+                subtitle: confirmAction.user.email,
+              }
+            : undefined
+        }
+        warningText={
+          confirmAction?.type === "delete"
+            ? "Tindakan ini bersifat permanen dan tidak dapat dibatalkan."
+            : undefined
+        }
+        errorMessage={actionErrorMsg}
+        confirmLabel={
+          confirmAction?.type === "delete"
+            ? "Ya, Hapus Permanen"
+            : confirmAction?.user.isActive
+            ? "Ya, Nonaktifkan"
+            : "Ya, Aktifkan"
+        }
+        cancelLabel="Batal"
+        isLoading={isSaving}
+        loadingLabel={confirmAction?.type === "delete" ? "Menghapus..." : "Menyimpan..."}
+      />
     </main>
   );
 }

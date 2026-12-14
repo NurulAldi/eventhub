@@ -202,9 +202,22 @@ function EventSubmissionContent() {
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
   const [pendingImageFile, setPendingImageFile] = useState<File>();
   const [pendingDescriptionFiles, setPendingDescriptionFiles] = useState<Record<string, File>>({});
+  const [formResetKey, setFormResetKey] = useState(0);
   const errorTimerRef = useRef<number | null>(null);
   const prevEditIdRef = useRef<string | null>(editId);
   const userNameRef = useRef(user?.name);
+
+  const resetSubmissionForm = () => {
+    setEditingEventId(null);
+    setEditTargetId(null);
+    setEditBlockedReason(null);
+    setError("");
+    setFieldErrors({});
+    setPendingImageFile(undefined);
+    setPendingDescriptionFiles({});
+    setForm(createInitialForm(userNameRef.current));
+    setFormResetKey((prev) => prev + 1);
+  };
 
   useEffect(() => {
     userNameRef.current = user?.name;
@@ -234,14 +247,7 @@ function EventSubmissionContent() {
 
     if (!editId) {
       if (previousEditId !== null) {
-        setEditingEventId(null);
-        setEditTargetId(null);
-        setEditBlockedReason(null);
-        setError("");
-        setFieldErrors({});
-        setPendingImageFile(undefined);
-        setPendingDescriptionFiles({});
-        setForm(createInitialForm(userNameRef.current));
+        resetSubmissionForm();
       }
       return;
     }
@@ -564,6 +570,7 @@ function EventSubmissionContent() {
         ? await apiUpdateEvent(editingEventId, payload)
         : await apiCreateEvent(payload);
       if (user?.id) saveSubmittedEvent(user.id, submittedEvent);
+      resetSubmissionForm();
       router.push("/profil?submission=success");
     } catch (submissionError) {
       setError(submissionError instanceof Error ? submissionError.message : "Pengajuan event gagal dikirim.");
@@ -690,7 +697,7 @@ function EventSubmissionContent() {
           </button>
         </div>
       ) : (
-      <form onSubmit={handleSubmit} noValidate className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl p-6 sm:p-8 flex flex-col gap-7">
+      <form key={formResetKey} onSubmit={handleSubmit} noValidate className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl p-6 sm:p-8 flex flex-col gap-7">
         <section className="flex flex-col gap-3">
           <h2 className="font-bold text-[#29374A] border-b border-[#E4DCCF] pb-2">Sampul Posting</h2>
           <span>{requiredLabel("Sampul/gambar utama")}</span>

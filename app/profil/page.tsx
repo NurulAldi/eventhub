@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  apiDeleteEvent,
   apiGetEventById,
   apiGetUserRegistrations,
   apiGetUserSubmissions,
@@ -12,6 +13,7 @@ import {
   apiGetNotificationPreferences,
   apiUpdateNotificationPreferences,
 } from "@/lib/api";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import { useAuth } from "@/context/AuthContext";
 import { RegisteredEvent, Event } from "@/types";
 import {
@@ -48,6 +50,11 @@ export default function ProfilePage() {
   const [selectedTicket, setSelectedTicket] = useState<RegisteredEvent | null>(null);
   const [savedEvents, setSavedEvents] = useState<Event[]>([]);
   const [submittedEvents, setSubmittedEvents] = useState<Event[]>([]);
+  const [deleteEventTarget, setDeleteEventTarget] = useState<Event | null>(null);
+  const [deleteEventStep, setDeleteEventStep] = useState<1 | 2>(1);
+  const [isDeletingEvent, setIsDeletingEvent] = useState(false);
+  const [deleteEventError, setDeleteEventError] = useState<string | null>(null);
+  const [submissionFeedback, setSubmissionFeedback] = useState<string | null>(null);
   const [showAllSubmissions, setShowAllSubmissions] = useState(false);
   const [nowMs, setNowMs] = useState<number | null>(null);
 
@@ -732,6 +739,22 @@ export default function ProfilePage() {
               + Ajukan Baru
             </Link>
           </div>
+          {submissionFeedback && (
+            <div
+              role="status"
+              className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-semibold flex items-center justify-between"
+            >
+              <span>✓ {submissionFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setSubmissionFeedback(null)}
+                className="text-emerald-700 hover:text-emerald-900 cursor-pointer ml-2"
+                aria-label="Tutup notifikasi"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
@@ -749,6 +772,8 @@ export default function ProfilePage() {
                 {approvedSubmissions.map((item) => {
                   const status = item.status || "active";
                   const isInfo = item.eventType === "information";
+                  const isExtended = Boolean(item.listingExpiresAt);
+                  const canEditItem = (status === "active" || status === "published") && !item.archivedAt && !isExtended;
                   const listingState = {
                     eventType: item.eventType,
                     status,
@@ -788,6 +813,11 @@ export default function ProfilePage() {
                         <span className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${submissionStatusColors[status] || "bg-[#F0E9DC] text-[#29374A]"}`}>
                           {submissionStatusLabels[status] || status}
                         </span>
+                        {isExtended && (
+                          <span className="mt-1 block w-fit px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            Diperpanjang
+                          </span>
+                        )}
                         {item.archivedAt && (
                           <span className="mt-1 block text-[11px] font-semibold text-[#6F7580]">
                             Diarsipkan
@@ -829,28 +859,74 @@ export default function ProfilePage() {
                         )}
                       </td>
                       <td className="py-3 px-3 align-top text-right whitespace-nowrap">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <Link
-                            href={`/event/${encodeURIComponent(item.id)}`}
-                            className="px-2.5 py-1.5 bg-[#315E9E] text-white text-[11px] font-bold rounded-md hover:bg-[#244777] transition"
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {canEditItem ? (
+                            <Link
+                              href={`/pengajuan-event?edit=${encodeURIComponent(item.id)}`}
+                              title="Edit"
+                              aria-label={`Edit ${item.title}`}
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg border border-[#E4DCCF] bg-[#FFFCF6] text-[#29374A] hover:bg-[#F0E9DC] transition"
+                            >
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  strokeWidth={2}
+                                  d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
+                                />
+                              </svg>
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              title={
+                                isExtended
+                                  ? "Event/informasi dalam status Diperpanjang tidak dapat diedit"
+                                  : "Event yang sudah selesai atau diarsipkan tidak dapat diedit"
+                              }
+                              aria-label={`Edit ${item.title} tidak tersedia`}
+                              className="inline-flex items-center justify-center p-1.5 rounded-lg border border-[#E4DCCF] bg-[#F7F4EE] text-[#92959C] opacity-50 cursor-not-allowed"
+                            >
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  strokeWidth={2}
+                                  d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
+                                />
+                              </svg>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteEventError(null);
+                              setDeleteEventStep(1);
+                              setDeleteEventTarget(item);
+                            }}
+                            title="Hapus"
+                            aria-label={`Hapus ${item.title}`}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg border border-red-200 bg-red-50/80 text-red-600 hover:bg-red-100 hover:text-red-700 transition cursor-pointer"
                           >
-                            Detail
-                          </Link>
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth={2}
+                                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                              />
+                            </svg>
+                          </button>
+
                           {(status === "active" || status === "published") && !item.archivedAt && (
-                            <>
-                              <Link
-                                href={`/pengajuan-event?edit=${encodeURIComponent(item.id)}`}
-                                className="px-2.5 py-1.5 border border-[#E4DCCF] bg-white text-[#29374A] text-[11px] font-bold rounded-md hover:bg-[#F0E9DC] transition"
-                              >
-                                Edit
-                              </Link>
-                              <Link
-                                href={`/promosi/${encodeURIComponent(item.id)}`}
-                                className="px-2.5 py-1.5 border border-[#315E9E] text-[#315E9E] text-[11px] font-bold rounded-md hover:bg-[#EEF3FA] transition"
-                              >
-                                Promosi
-                              </Link>
-                            </>
+                            <Link
+                              href={`/promosi/${encodeURIComponent(item.id)}`}
+                              className="px-2.5 py-1.5 border border-[#315E9E] text-[#315E9E] text-[11px] font-bold rounded-md hover:bg-[#EEF3FA] transition"
+                            >
+                              Promosi
+                            </Link>
                           )}
                           {needsExtension && (
                             <Link
@@ -1389,6 +1465,82 @@ export default function ProfilePage() {
           </div>
         </div>
       )}
+      {/* Pop-up Konfirmasi Hapus Event dari Profil (2 langkah jika status Diperpanjang) */}
+      <ConfirmDialog
+        open={Boolean(deleteEventTarget)}
+        onClose={() => {
+          setDeleteEventTarget(null);
+          setDeleteEventStep(1);
+          setDeleteEventError(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteEventTarget || isDeletingEvent || !authUser) return;
+          const isExtended = Boolean(deleteEventTarget.listingExpiresAt);
+          if (isExtended && deleteEventStep === 1) {
+            setDeleteEventStep(2);
+            return;
+          }
+          setIsDeletingEvent(true);
+          setDeleteEventError(null);
+          try {
+            await apiDeleteEvent(deleteEventTarget.id);
+            const nextSubmissions = submittedEvents.filter((e) => e.id !== deleteEventTarget.id);
+            setSubmittedEvents(nextSubmissions);
+            saveSubmittedEvents(authUser.id, nextSubmissions);
+            setSubmissionFeedback(`"${deleteEventTarget.title}" berhasil dihapus.`);
+            setDeleteEventTarget(null);
+            setDeleteEventStep(1);
+          } catch (err) {
+            setDeleteEventError(err instanceof Error ? err.message : "Gagal menghapus event.");
+          } finally {
+            setIsDeletingEvent(false);
+          }
+        }}
+        variant={
+          deleteEventTarget?.listingExpiresAt && deleteEventStep === 1
+            ? "warning"
+            : "danger"
+        }
+        title={
+          deleteEventTarget?.listingExpiresAt
+            ? deleteEventStep === 1
+              ? "Hapus Event Status Diperpanjang? (1/2)"
+              : "Konfirmasi Akhir Penghapusan (2/2)"
+            : "Hapus Event / Informasi?"
+        }
+        description={
+          deleteEventTarget?.listingExpiresAt
+            ? deleteEventStep === 1
+              ? "Event atau informasi ini sedang dalam status Diperpanjang. Menghapusnya akan menghentikan masa tayang aktif yang telah diperpanjang."
+              : "Apakah Anda benar-benar yakin ingin menghapus permanen event/informasi berstatus Diperpanjang ini?"
+            : "Item yang dihapus akan hilang dari daftar publik EventHub serta riwayat pengajuan Anda."
+        }
+        subject={
+          deleteEventTarget
+            ? {
+                label: `${deleteEventTarget.category} · ${deleteEventTarget.date}${
+                  deleteEventTarget.listingExpiresAt ? " · Status: Diperpanjang" : ""
+                }`,
+                title: deleteEventTarget.title,
+                subtitle: deleteEventTarget.location,
+              }
+            : undefined
+        }
+        warningText={
+          deleteEventTarget?.listingExpiresAt && deleteEventStep === 1
+            ? "Diperlukan dua kali konfirmasi untuk menghapus event/informasi yang sedang dalam status Diperpanjang."
+            : "Tindakan ini bersifat permanen dan tidak dapat dibatalkan."
+        }
+        errorMessage={deleteEventError}
+        confirmLabel={
+          deleteEventTarget?.listingExpiresAt && deleteEventStep === 1
+            ? "Lanjutkan Konfirmasi"
+            : "Ya, Hapus Permanen"
+        }
+        cancelLabel="Batal"
+        isLoading={isDeletingEvent}
+        loadingLabel="Menghapus..."
+      />
     </div>
   );
 }
