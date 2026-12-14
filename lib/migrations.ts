@@ -10,6 +10,7 @@ import { up as addPaidListingWindow } from "@/lib/migrations/008_paid_listing_wi
 import { up as addEventPromotions } from "@/lib/migrations/009_event_promotions";
 import { up as addPaymentOperations } from "@/lib/migrations/010_payment_operations";
 import { up as addEmailOutboxDedupeAndReminders } from "@/lib/migrations/011_email_outbox_dedupe_and_reminders";
+import { up as fixUserNotificationsCompositePk } from "@/lib/migrations/012_user_notifications_composite_pk";
 
 const MIGRATIONS = [
   { version: "001_event_schedule_and_archive", up: addEventScheduleAndArchive },
@@ -23,6 +24,7 @@ const MIGRATIONS = [
   { version: "009_event_promotions", up: addEventPromotions },
   { version: "010_payment_operations", up: addPaymentOperations },
   { version: "011_email_outbox_dedupe_and_reminders", up: addEmailOutboxDedupeAndReminders },
+  { version: "012_user_notifications_composite_pk", up: fixUserNotificationsCompositePk },
 ];
 
 const MIGRATION_LOCK_ID = 74_351_910_271;
