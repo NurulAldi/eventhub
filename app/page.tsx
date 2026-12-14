@@ -71,11 +71,7 @@ function HomePageContent() {
   const { user } = useAuth();
   const [searchQuery, setSearchQuery] = useState("");
   const [events, setEvents] = useState<Event[]>([]);
-  const [todayTime] = useState<number>(() => {
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
-    return now.getTime();
-  });
+  const [nowMs] = useState<number>(() => Date.now());
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTrigger, setReloadTrigger] = useState(0);
@@ -117,8 +113,7 @@ function HomePageContent() {
     .filter((e) => !["completed", "cancelled"].includes(e.status || ""))
     .filter((e) => {
       if (!e.registrationDeadline) return false;
-      const deadline = new Date(`${e.registrationDeadline}T23:59:59`);
-      return deadline.getTime() >= todayTime;
+      return (getCalendarDaysDiff(e.registrationDeadline, new Date(nowMs), e.timeZone) ?? -1) >= 0;
     })
     .sort((a, b) => (a.registrationDeadline ?? "").localeCompare(b.registrationDeadline ?? ""))
     .slice(0, 4);
@@ -335,7 +330,7 @@ function HomePageContent() {
                 <div className="flex flex-col gap-3">
                   {deadlineEvents.map((evt) => {
                     const daysLeft = evt.registrationDeadline
-                      ? getCalendarDaysDiff(evt.registrationDeadline, new Date(todayTime), evt.timeZone)
+                      ? getCalendarDaysDiff(evt.registrationDeadline, new Date(nowMs), evt.timeZone)
                       : null;
                     const deadlineDate = evt.registrationDeadline
                       ? new Date(`${evt.registrationDeadline}T00:00:00`)

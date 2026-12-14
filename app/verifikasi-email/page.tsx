@@ -25,7 +25,7 @@ export default function VerifyEmailPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token }),
         });
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || "Verifikasi email gagal.");
         await refreshUser();
         setState("success");

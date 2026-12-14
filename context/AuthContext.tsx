@@ -44,7 +44,7 @@ interface AuthContextType {
   isLoading: boolean;
   login: (email: string, password: string) => Promise<UserProfile>;
   register: (data: { name: string; email: string; university?: string; password: string }) => Promise<void>;
-  updateProfile: (data: { name: string; email: string; avatarUrl?: string | null; university?: string | null }) => Promise<void>;
+  updateProfile: (data: { name: string; email?: string; avatarUrl?: string | null; university?: string | null }) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
   /**
@@ -143,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateProfile = async (data: {
     name: string;
-    email: string;
+    email?: string;
     avatarUrl?: string | null;
     university?: string | null;
   }) => {

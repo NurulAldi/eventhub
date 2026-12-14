@@ -67,9 +67,9 @@ export async function PATCH(request: NextRequest) {
     const updatedUser = await queryOne<AuthUser>(
       `UPDATE users
        SET name = $1,
-           pending_email = CASE WHEN $6 THEN CASE WHEN $7 THEN $2 ELSE NULL END ELSE pending_email END,
-           email_verification_token_hash = CASE WHEN $6 THEN CASE WHEN $7 THEN $8 ELSE NULL END ELSE email_verification_token_hash END,
-           email_verification_expires_at = CASE WHEN $6 THEN CASE WHEN $7 THEN $9 ELSE NULL END ELSE email_verification_expires_at END,
+           pending_email = CASE WHEN $6 THEN $2 ELSE pending_email END,
+           email_verification_token_hash = CASE WHEN $6 THEN $7 ELSE email_verification_token_hash END,
+           email_verification_expires_at = CASE WHEN $6 THEN $8 ELSE email_verification_expires_at END,
            avatar_url = $3,
            university = $4,
            updated_at = CURRENT_TIMESTAMP
@@ -81,7 +81,6 @@ export async function PATCH(request: NextRequest) {
         avatarUrl,
         university,
         currentUser.id,
-        emailProvided,
         emailChanged,
         verification?.tokenHash ?? null,
         verification?.expiresAt ?? null,

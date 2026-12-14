@@ -329,6 +329,29 @@ export async function cancelRegistration(
   try {
     await client.query("BEGIN;");
 
+    const eventRes = await client.query<{
+      status: string;
+      event_ends_at: Date | string | null;
+      archived_at: Date | string | null;
+    }>(
+      "SELECT status, event_ends_at, archived_at FROM events WHERE id = $1 FOR UPDATE",
+      [eventId]
+    );
+    const eventRow = eventRes.rows[0];
+    if (!eventRow) {
+      throw new RegistrationError("Event tidak ditemukan.", 404);
+    }
+    if (
+      eventRow.archived_at ||
+      ["completed", "cancelled", "rejected"].includes(eventRow.status) ||
+      (eventRow.event_ends_at && new Date(eventRow.event_ends_at).getTime() <= Date.now())
+    ) {
+      throw new RegistrationError(
+        "Pendaftaran pada event yang sudah selesai, dibatalkan, atau diarsipkan tidak dapat dibatalkan.",
+        400
+      );
+    }
+
     const deleted = await client.query<{ id: string }>(
       "DELETE FROM event_registrations WHERE user_id = $1 AND event_id = $2 RETURNING id",
       [userId, eventId]

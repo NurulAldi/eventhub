@@ -70,8 +70,15 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
           reason: text(body.reason),
           revokeBenefit: body.revokeBenefit === true,
         });
-        const outcome = await executeRefund(refundId, admin.id, id);
-        return NextResponse.json({ refundId, outcome });
+        try {
+          const outcome = await executeRefund(refundId, admin.id, id);
+          return NextResponse.json({ refundId, outcome });
+        } catch (err) {
+          if (err instanceof RefundError) {
+            return NextResponse.json({ error: err.message, refundId }, { status: err.status });
+          }
+          throw err;
+        }
       }
       case "retry_refund": {
         if (!isUuid(body.refundId)) return NextResponse.json({ error: "refundId tidak valid." }, { status: 400 });

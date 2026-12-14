@@ -558,7 +558,7 @@ export async function apiCreateNotification(
  */
 export async function apiUpdateProfile(payload: {
   name: string;
-  email: string;
+  email?: string;
   avatarUrl?: string | null;
   university?: string | null;
 }): Promise<{

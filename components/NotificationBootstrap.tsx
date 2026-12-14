@@ -26,7 +26,7 @@ export default function NotificationBootstrap() {
           syncNotificationsWithServer(userId, role),
         ]);
 
-        if (!active || controller.signal.aborted) return;
+        if (!active || controller.signal.aborted || role !== "user") return;
         const events = await apiGetEvents({ status: "Semua" }, controller.signal);
         if (active) generateNotifications(events, role, userId);
       } catch (error) {

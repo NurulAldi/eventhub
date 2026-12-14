@@ -60,7 +60,7 @@ export default function RegisterPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim() }),
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Email verifikasi gagal dikirim.");
       setInfoMsg(result.message);
     } catch (error) {

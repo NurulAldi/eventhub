@@ -32,7 +32,11 @@ export default function EventLocationPicker({
   latitude,
   longitude,
   onChange,
-}: EventLocationValue & { onChange: (value: EventLocationValue) => void }) {
+}: {
+  latitude: number | null;
+  longitude: number | null;
+  onChange: (value: EventLocationValue) => void;
+}) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);

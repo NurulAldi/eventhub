@@ -595,7 +595,7 @@ export async function applyProviderStatus(status: MidtransStatus): Promise<Apply
       await tryDeliverPaymentEmails();
       return "transitioned";
     }
-    return outcome.needsReview ? "review" : "no_change";
+    return needsReview ? "review" : "no_change";
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;

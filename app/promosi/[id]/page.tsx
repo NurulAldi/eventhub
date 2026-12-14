@@ -74,9 +74,10 @@ function PromosiContent({ params }: { params: Promise<{ id: string }> }) {
   const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [busySku, setBusySku] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || user.role !== "user") return;
     let active = true;
     let reqSeq = 0;
     Promise.resolve().then(() => {
@@ -140,10 +141,15 @@ function PromosiContent({ params }: { params: Promise<{ id: string }> }) {
     return () => {
       active = false;
     };
-  }, [id, user?.id, urlOrderId, lastOrderKey]);
+  }, [id, user?.id, user?.role, urlOrderId, lastOrderKey, reloadSeq]);
 
   useEffect(() => {
-    const onPageShow = () => setBusySku(null);
+    const onPageShow = (e: PageTransitionEvent) => {
+      setBusySku(null);
+      if (e.persisted) {
+        setReloadSeq((s) => s + 1);
+      }
+    };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
@@ -176,6 +182,9 @@ function PromosiContent({ params }: { params: Promise<{ id: string }> }) {
         Silakan <Link href="/login" className="underline">masuk</Link> terlebih dahulu.
       </main>
     );
+  }
+  if (user.role !== "user") {
+    return <main className="mx-auto max-w-2xl px-4 py-16 text-sm">Halaman ini hanya untuk akun pengguna.</main>;
   }
 
   const groups: { title: string; type: "pin" | "featured"; desc: string }[] = [
@@ -242,7 +251,7 @@ function PromosiContent({ params }: { params: Promise<{ id: string }> }) {
                         href={offer.current.redirectUrl}
                         onClick={() => {
                           if (offer.current?.orderId) {
-                            sessionStorage.setItem("eventhub_last_order", offer.current.orderId);
+                            sessionStorage.setItem(lastOrderKey, offer.current.orderId);
                           }
                         }}
                         className="inline-block rounded-lg bg-[#29374A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e2938]"

@@ -318,7 +318,7 @@ export async function syncUserNotifications(
         }
 
         // C. Ketika masuk tanggal pelaksanaan event (Hari H / Berlangsung)
-        if (eventDays === 0) {
+        if (isInterested && eventDays === 0) {
           const notifId = `reminder-event-today-${event.id}-${event.date}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
@@ -354,7 +354,7 @@ export async function syncUserNotifications(
         const registeredCount = event.registeredCount || 0;
         const quota = event.quota ?? 0;
         const percentage = quota > 0 ? Math.floor((registeredCount / quota) * 100) : 0;
-        if (quota > 0 && percentage >= 90 && registeredCount < quota) {
+        if (isInterested && quota > 0 && percentage >= 90 && registeredCount < quota) {
           const notifId = `quota-90-${event.id}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
@@ -413,19 +413,21 @@ export async function syncUserNotifications(
               ? `Pengajuan event ${submission.title} berhasil dikirim dan sedang ditinjau.`
               : `${config.message.replace("Pengajuan event", `Pengajuan event ${submission.title}`).replace("Event telah", `Event ${submission.title} telah`)}`;
 
+        const href = status === "needs_revision" ? `/pengajuan-event?edit=${submission.id}` : "/profil";
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
-           VALUES ($1, $2, 'user', $3, $4, '/profil', FALSE)
+           VALUES ($1, $2, 'user', $3, $4, $5, FALSE)
            ON CONFLICT (user_id, id) DO UPDATE
            SET title = EXCLUDED.title,
                message = EXCLUDED.message,
+               href = EXCLUDED.href,
                read = CASE
                  WHEN user_notifications.read = TRUE
                    AND user_notifications.message IS DISTINCT FROM EXCLUDED.message
                  THEN FALSE
                  ELSE user_notifications.read
                END`,
-          [notifId, userId, config.title, message]
+          [notifId, userId, config.title, message, href]
         );
       }
     }

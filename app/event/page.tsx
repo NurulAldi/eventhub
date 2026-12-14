@@ -103,17 +103,7 @@ function EventListContent() {
       })
       .then((data) => {
         if (isMounted) {
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          let openEvents = sortBy === "deadline-terdekat"
-            ? data
-                .filter((event) => !["completed", "cancelled"].includes(event.status || ""))
-                .filter((event) => {
-                  if (!event.registrationDeadline) return true;
-                  const deadline = new Date(`${event.registrationDeadline}T23:59:59`);
-                  return deadline >= today;
-                })
-            : [...data];
+          let openEvents = [...data];
 
           if (appliedCategories.length > 0) {
             openEvents = openEvents.filter((event) =>
@@ -139,15 +129,6 @@ function EventListContent() {
               if (event.eventType === "information") return false;
               const lifecycle = getEventLifecycleStatus(event);
               return lifecycle.stage === "ongoing";
-            });
-          }
-
-          if (sortBy === "deadline-terdekat") {
-            openEvents.sort((a, b) => {
-              if (!a.registrationDeadline && !b.registrationDeadline) return 0;
-              if (!a.registrationDeadline) return 1;
-              if (!b.registrationDeadline) return -1;
-              return new Date(a.registrationDeadline).getTime() - new Date(b.registrationDeadline).getTime();
             });
           }
 

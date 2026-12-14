@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { apiGetEventById, apiGetEvents, apiRegisterEvent, apiGetUserRegistrations, apiGetNotificationPreferences, apiUpdateEvent, apiGetEventRegistrations, apiCreateNotification } from "@/lib/api";
+import { apiGetEventById, apiGetEvents, apiRegisterEvent, apiGetUserRegistrations, apiGetNotificationPreferences, apiUpdateEvent, apiGetEventRegistrations } from "@/lib/api";
 import type { DescriptionBlock, EventStatus, EventRegistration } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import EventCard from "@/components/EventCard";
@@ -104,19 +104,6 @@ function EventDetailContent({ params }: Props) {
       });
       setEvent(updated);
       setShowRevisionModal(false);
-
-      if (event.createdBy) {
-        try {
-          await apiCreateNotification(
-            event.createdBy,
-            "Event Perlu Direvisi",
-            `Pengajuan event "${event.title}" memerlukan revisi. Silakan lihat catatan admin dan edit kembali pengajuan Anda.`,
-            `/pengajuan-event?edit=${event.id}`
-          );
-        } catch (notificationError) {
-          console.error("Gagal membuat notifikasi revisi:", notificationError);
-        }
-      }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal menyimpan catatan revisi.");
     } finally {

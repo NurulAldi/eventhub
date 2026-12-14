@@ -78,10 +78,20 @@ let wishlistWriteQueue = Promise.resolve();
 let pendingWishlistWrites = 0;
 let wishlistMutationSeq = 0;
 let wishlistSessionGen = 0;
+let wishlistBatchSnapshot: string[] | null = null;
 
 export function invalidateWishlistSession() {
   wishlistSessionGen += 1;
   pendingWishlistWrites = 0;
+  wishlistBatchSnapshot = null;
+}
+
+export function getWishlistMutationSeq(): number {
+  return wishlistMutationSeq;
+}
+
+export function hasPendingWishlistWrites(): boolean {
+  return pendingWishlistWrites > 0;
 }
 
 export function toggleWishlist(userId: string, eventId: string): boolean {
@@ -94,6 +104,9 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
   // Optimistic update
   const sessionGen = wishlistSessionGen;
   wishlistMutationSeq += 1;
+  if (pendingWishlistWrites === 0) {
+    wishlistBatchSnapshot = ids;
+  }
   writeWishlistIds(userId, nextIds);
 
   // Serialkan toggle agar response lama tidak menimpa perubahan wishlist berikutnya.
@@ -105,17 +118,19 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
       try {
         const res = await apiToggleWishlist(eventId, isSaved ? "remove" : "add");
         if (sessionGen !== wishlistSessionGen) return;
-        if (pendingWishlistWrites === 1 && res && Array.isArray(res.ids)) {
-          writeWishlistIds(userId, res.ids);
+        if (pendingWishlistWrites === 1) {
+          if (res && Array.isArray(res.ids)) {
+            writeWishlistIds(userId, res.ids);
+          }
+          wishlistBatchSnapshot = null;
         }
       } catch (err) {
         if (sessionGen !== wishlistSessionGen) return;
         console.error("Gagal menyimpan wishlist ke database:", err);
-        const currentIds = readWishlistIds(userId);
-        const rolledBack = isSaved
-          ? (currentIds.includes(eventId) ? currentIds : [...currentIds, eventId])
-          : currentIds.filter((id) => id !== eventId);
-        writeWishlistIds(userId, rolledBack);
+        if (pendingWishlistWrites === 1 && wishlistBatchSnapshot !== null) {
+          writeWishlistIds(userId, wishlistBatchSnapshot);
+          wishlistBatchSnapshot = null;
+        }
         if (typeof window !== "undefined") {
           const message = err instanceof Error ? err.message : "Gagal memperbarui wishlist.";
           window.dispatchEvent(new CustomEvent(WISHLIST_ERROR_EVENT, { detail: message }));

@@ -249,6 +249,9 @@ function EventSubmissionContent() {
     if (isAuthLoading || !user?.id || user.role !== "user") return;
     let isMounted = true;
     const currentUserId = user.id;
+    setEditingEventId(null);
+    setPendingImageFile(undefined);
+    setPendingDescriptionFiles({});
     setEditTargetId(editId);
     setEditBlockedReason(null);
     setError("");
@@ -607,7 +610,7 @@ function EventSubmissionContent() {
     );
   }
 
-  if (editTargetId && !editingEventId) {
+  if (editTargetId && editingEventId !== editTargetId) {
     return (
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 lg:px-16 py-10">
         <h1 className="text-2xl sm:text-3xl font-extrabold text-[#29374A]">Perbaiki Pengajuan Event</h1>
@@ -923,8 +926,8 @@ function EventSubmissionContent() {
                   <p className="text-[11px] text-[#6F7580] mt-1">Klik lokasi event pada peta untuk menempatkan penanda.</p>
                 </div>
                 <EventLocationPicker
-                  latitude={form.latitude ?? 0}
-                  longitude={form.longitude ?? 0}
+                  latitude={form.latitude}
+                  longitude={form.longitude}
                   onChange={(value) => {
                     update("latitude", value.latitude);
                     update("longitude", value.longitude);

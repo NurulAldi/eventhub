@@ -68,6 +68,7 @@ export default function PembayaranPage() {
   const [q, setQ] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [msg, setMsg] = useState("");
+  const [fetchError, setFetchError] = useState("");
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
   const detailSeqRef = useRef(0);
@@ -99,12 +100,13 @@ export default function PembayaranPage() {
       })
         .then((d) => {
           if (controller.signal.aborted) return;
+          setFetchError("");
           setOrders(d.orders);
           setSummary(d.summary);
         })
         .catch((e) => {
           if (e instanceof Error && e.name === "AbortError") return;
-          setMsg(e instanceof Error ? e.message : "Gagal memuat data order.");
+          setFetchError(e instanceof Error ? e.message : "Gagal memuat data order.");
         });
     }, q.trim() ? 250 : 0);
 
@@ -173,6 +175,8 @@ export default function PembayaranPage() {
       await open(orderId, { preserveMsg: true });
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Gagal.");
+      reload();
+      await open(orderId, { preserveMsg: true });
     } finally {
       setBusy(false);
     }
@@ -209,11 +213,12 @@ export default function PembayaranPage() {
   return (
     <main className="p-6 flex flex-col gap-5 text-sm">
       <h1 className="text-xl font-bold text-[#29374A]">Pembayaran & Akses Posting</h1>
+      {fetchError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-2 text-red-700 break-all">{fetchError}</p>}
       {msg && <p role="status" className="rounded-md border border-[#E4DCCF] bg-white p-2 break-all">{msg}</p>}
 
       <div className="flex gap-2">
         {(["order", "akses"] as const).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={`rounded-md px-3 py-1.5 font-semibold ${tab === t ? "bg-[#244777] text-white" : "bg-white border border-[#E4DCCF]"}`}>
+          <button key={t} onClick={() => { detailSeqRef.current++; setDetail(null); setFetchError(""); setTab(t); }} className={`rounded-md px-3 py-1.5 font-semibold ${tab === t ? "bg-[#244777] text-white" : "bg-white border border-[#E4DCCF]"}`}>
             {t === "order" ? "Order & Pemantauan" : "Akses Posting"}
           </button>
         ))}
@@ -287,7 +292,7 @@ export default function PembayaranPage() {
                   <h2 className="font-bold">Order {detail.order.id}</h2>
                   <p>{detail.order.productName} · {rupiah(detail.order.amountIdr)} · {detail.order.status} · {detail.order.userEmail}</p>
                 </div>
-                <button onClick={() => setDetail(null)} className="underline">Tutup</button>
+                <button onClick={() => { detailSeqRef.current++; setDetail(null); }} className="underline">Tutup</button>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button disabled={busy} onClick={() => act(detail.order.id, { action: "sync" })} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Sinkronkan dgn Midtrans</button>

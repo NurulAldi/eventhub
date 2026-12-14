@@ -83,10 +83,17 @@ export default function LanggananPage() {
   }, [refreshUser]);
 
   useEffect(() => {
-    const onPageShow = () => setBusySku(null);
+    const onPageShow = (e: PageTransitionEvent) => {
+      setBusySku(null);
+      if (e.persisted && user?.role === "user") {
+        void refresh(true).catch((err) =>
+          setMessage(err instanceof Error ? err.message : "Gagal memuat riwayat pembelian.")
+        );
+      }
+    };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
-  }, []);
+  }, [user?.role, refresh]);
 
   useEffect(() => {
     if (user?.role === "user") {
@@ -191,7 +198,7 @@ export default function LanggananPage() {
                   {order.redirectUrl && (
                     <a
                       href={order.redirectUrl}
-                      onClick={() => sessionStorage.setItem("eventhub_last_order", order.id)}
+                      onClick={() => sessionStorage.setItem(LAST_ORDER_KEY, order.id)}
                       className="underline"
                     >
                       Lanjutkan bayar

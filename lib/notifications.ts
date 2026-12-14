@@ -114,19 +114,23 @@ let reminderWriteQueue = Promise.resolve();
 let reminderMutationSeq = 0;
 let pendingReminderWrites = 0;
 let reminderSessionGen = 0;
+let reminderBatchSnapshot: Record<string, ReminderTrigger> | null = null;
 
 export function invalidateNotificationSession() {
   reminderSessionGen += 1;
   pendingReminderWrites = 0;
+  reminderBatchSnapshot = null;
 }
 
 export function setReminderPreference(userId: string, eventId: string, trigger: ReminderTrigger | null) {
   if (!userId || !eventId) return;
   const sessionGen = reminderSessionGen;
-  const mutationSeq = ++reminderMutationSeq;
-  pendingReminderWrites += 1;
+  reminderMutationSeq += 1;
   const previousPreferences = getReminderPreferences(userId);
-  const previousTrigger = previousPreferences[eventId];
+  if (pendingReminderWrites === 0) {
+    reminderBatchSnapshot = previousPreferences;
+  }
+  pendingReminderWrites += 1;
   const preferences = { ...previousPreferences };
   if (trigger) preferences[eventId] = trigger;
   else delete preferences[eventId];
@@ -144,18 +148,16 @@ export function setReminderPreference(userId: string, eventId: string, trigger: 
         await apiUpdateNotificationPreferences({
           eventReminders: latestPreferences,
         });
+        if (sessionGen === reminderSessionGen && pendingReminderWrites === 1) {
+          reminderBatchSnapshot = null;
+        }
       } catch (err) {
         if (sessionGen !== reminderSessionGen) return;
         console.error("Gagal menyimpan preferensi pengingat ke database:", err);
-        if (reminderMutationSeq === mutationSeq) {
-          const currentPreferences = getReminderPreferences(userId);
-          if (previousTrigger) {
-            currentPreferences[eventId] = previousTrigger;
-          } else {
-            delete currentPreferences[eventId];
-          }
-          localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(currentPreferences));
+        if (pendingReminderWrites === 1 && reminderBatchSnapshot !== null) {
+          localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(reminderBatchSnapshot));
           window.dispatchEvent(new Event(notificationChangeEvent));
+          reminderBatchSnapshot = null;
         }
       } finally {
         if (sessionGen === reminderSessionGen) {
@@ -269,16 +271,33 @@ export function formatNotificationTime(createdAt: string, now = Date.now()): str
 }
 
 export function markNotificationRead(userId: string, id: string) {
-  writeNotifications(userId, readNotifications(userId).map((item) => item.id === id ? { ...item, read: true } : item));
+  const current = readNotifications(userId);
+  const target = current.find((item) => item.id === id);
+  const wasUnread = Boolean(target && !target.read);
+  writeNotifications(userId, current.map((item) => (item.id === id ? { ...item, read: true } : item)));
   void apiMarkNotificationRead(id).catch((err) => {
     console.error("Gagal menandai notifikasi dibaca di server:", err);
+    if (wasUnread) {
+      writeNotifications(
+        userId,
+        readNotifications(userId).map((item) => (item.id === id ? { ...item, read: false } : item))
+      );
+    }
   });
 }
 
 export function markAllNotificationsRead(userId: string, role: NotificationRole) {
-  writeNotifications(userId, readNotifications(userId).map((item) => item.role === role ? { ...item, read: true } : item));
+  const current = readNotifications(userId);
+  const unreadIds = new Set(current.filter((item) => item.role === role && !item.read).map((item) => item.id));
+  writeNotifications(userId, current.map((item) => (item.role === role ? { ...item, read: true } : item)));
   void apiMarkAllNotificationsRead(role).catch((err) => {
     console.error("Gagal menandai semua notifikasi dibaca di server:", err);
+    if (unreadIds.size > 0) {
+      writeNotifications(
+        userId,
+        readNotifications(userId).map((item) => (unreadIds.has(item.id) ? { ...item, read: false } : item))
+      );
+    }
   });
 }
 
@@ -320,6 +339,7 @@ export function generateNotifications(
   const registeredEventIds = new Set(getRegisteredTickets(userId).map((t) => t.eventId));
 
   events.forEach((event) => {
+    if (event.eventType === "information") return;
     const isInterested = wishlistIds.has(event.id) || registeredEventIds.has(event.id);
     const trigger = eventReminders[event.id];
     const triggerDays = trigger === "7d" ? 7 : trigger === "3d" ? 3 : trigger === "1d" ? 1 : null;
@@ -337,7 +357,7 @@ export function generateNotifications(
       }
       return;
     }
-    if (event.status === "rejected" || !reminderEnabled) return;
+    if (event.status === "rejected" || event.status === "completed" || !reminderEnabled) return;
 
     const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, new Date(), event.timeZone);
     const eventDays = getCalendarDaysDiff(event.date, new Date(), event.timeZone);

@@ -35,7 +35,6 @@ const CATEGORY_BADGE_COLOR: Record<string, string> = {
 
 function getInitialToday() {
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
   const todayStr = [
     today.getFullYear(),
     String(today.getMonth() + 1).padStart(2, "0"),
@@ -162,8 +161,7 @@ function CalendarPageContent() {
     .filter((e) => !["completed", "cancelled"].includes(e.status || ""))
     .filter((e) => {
       if (!e.registrationDeadline) return false;
-      const deadline = new Date(`${e.registrationDeadline}T23:59:59`);
-      return deadline.getTime() >= todayTime;
+      return (getCalendarDaysDiff(e.registrationDeadline, new Date(todayTime), e.timeZone) ?? -1) >= 0;
     })
     .sort((a, b) => (a.registrationDeadline ?? "").localeCompare(b.registrationDeadline ?? ""))
     .slice(0, 5);

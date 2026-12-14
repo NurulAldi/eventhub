@@ -139,7 +139,12 @@ export default function Navbar() {
           <NotificationBell role={user.role === "admin" ? "admin" : "user"} userId={user.id} isHydrated={isHydrated} />
         )}
 
-        {isLoading || !isLoggedIn ? (
+        {isLoading ? (
+          <div className="flex items-center gap-2" aria-hidden="true">
+            <div className="hidden sm:block h-9 w-16 rounded-lg bg-gray-100 animate-pulse" />
+            <div className="h-9 w-28 rounded-lg bg-gray-200 animate-pulse" />
+          </div>
+        ) : !isLoggedIn ? (
           <>
             <Link
               href="/login"
@@ -249,7 +254,9 @@ export default function Navbar() {
             )}
           </nav>
           <div className="flex flex-col gap-2 pt-2 border-t border-gray-100">
-            {!isLoggedIn ? (
+            {isLoading ? (
+              <div className="h-9 w-full rounded-lg bg-gray-100 animate-pulse" aria-hidden="true" />
+            ) : !isLoggedIn ? (
               <>
                 <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="py-2 text-sm text-gray-700 font-medium">
                   Masuk

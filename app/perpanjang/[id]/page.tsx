@@ -60,9 +60,10 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [busySku, setBusySku] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || user.role !== "user") return;
     let active = true;
     let reqSeq = 0;
     Promise.resolve().then(() => {
@@ -122,10 +123,15 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
     return () => {
       active = false;
     };
-  }, [id, user?.id, urlOrderId, lastOrderKey]);
+  }, [id, user?.id, user?.role, urlOrderId, lastOrderKey, reloadSeq]);
 
   useEffect(() => {
-    const onPageShow = () => setBusySku(null);
+    const onPageShow = (e: PageTransitionEvent) => {
+      setBusySku(null);
+      if (e.persisted) {
+        setReloadSeq((s) => s + 1);
+      }
+    };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
@@ -158,6 +164,9 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
         Silakan <Link href="/login" className="underline">masuk</Link> terlebih dahulu.
       </main>
     );
+  }
+  if (user.role !== "user") {
+    return <main className="mx-auto max-w-2xl px-4 py-16 text-sm">Halaman ini hanya untuk akun pengguna.</main>;
   }
 
   return (

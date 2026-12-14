@@ -57,7 +57,7 @@ export async function GET(request: Request) {
   try {
     paymentReconcile = await runPaymentReconcile();
   } catch (error) {
-    lifecycleError = error;
+    paymentReconcile = { error: "Rekonsiliasi pembayaran gagal. Periksa cron_job_runs." };
     console.error("[CRON_PAYMENT_RECONCILE_ERROR]:", error);
   }
 

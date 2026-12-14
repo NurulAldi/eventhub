@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,6 +16,8 @@ import { useAuth } from "@/context/AuthContext";
 import { RegisteredEvent, Event } from "@/types";
 import {
   getWishlistIds,
+  getWishlistMutationSeq,
+  hasPendingWishlistWrites,
   subscribeToWishlist,
   subscribeToWishlistError,
   toggleWishlist,
@@ -74,11 +76,13 @@ export default function ProfilePage() {
   const [editAvatarFile, setEditAvatarFile] = useState<File | null>(null);
   const [editAvatarPreview, setEditAvatarPreview] = useState("");
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isClosingEditModal, setIsClosingEditModal] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
   const [wishlistError, setWishlistError] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState<Record<string, boolean>>({});
   const [isPrefsLoaded, setIsPrefsLoaded] = useState(false);
+  const [isLoadingPrefs, setIsLoadingPrefs] = useState(false);
   const [prefError, setPrefError] = useState<string | null>(null);
   const savedEventsCacheRef = useRef<Map<string, Event>>(new Map());
   const editCloseTimerRef = useRef<number | null>(null);
@@ -104,26 +108,30 @@ export default function ProfilePage() {
 
     async function loadSavedEventsAndSubmissions() {
       try {
+        const seqAtStart = getWishlistMutationSeq();
         const wishlistRes = await apiGetWishlist();
         if (!isMounted) return;
 
-        writeWishlistIds(userId, wishlistRes.ids);
+        if (getWishlistMutationSeq() === seqAtStart && !hasPendingWishlistWrites()) {
+          writeWishlistIds(userId, wishlistRes.ids);
+        }
 
         const serverEvents = new Map(
           wishlistRes.events.map((event) => [event.id, event])
         );
 
+        const initialIds = getWishlistIds(userId);
         if (serverEvents.size > 0) {
           serverEvents.forEach((evt, id) => savedEventsCacheRef.current.set(id, evt));
           setSavedEvents(
-            wishlistRes.ids
+            initialIds
               .map((eventId) => serverEvents.get(eventId))
               .filter((event): event is Event => event !== undefined)
           );
         }
 
         await Promise.all(
-          wishlistRes.ids.map(async (eventId) => {
+          initialIds.map(async (eventId) => {
             if (serverEvents.has(eventId)) return;
             try {
               const event = await apiGetEventById(eventId);
@@ -135,9 +143,10 @@ export default function ProfilePage() {
         );
 
         if (isMounted) {
+          const latestIds = getWishlistIds(userId);
           serverEvents.forEach((evt, id) => savedEventsCacheRef.current.set(id, evt));
           setSavedEvents(
-            wishlistRes.ids
+            latestIds
               .map((eventId) => serverEvents.get(eventId))
               .filter((event): event is Event => event !== undefined)
           );
@@ -200,6 +209,36 @@ export default function ProfilePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser?.id, isAuthLoading]);
 
+  const loadNotificationPrefs = useCallback(async (isActive?: () => boolean) => {
+    setIsLoadingPrefs(true);
+    setPrefError(null);
+    try {
+      const prefs = await Promise.race([
+        apiGetNotificationPreferences(),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("Permintaan data profil terlalu lama.")), 8000)
+        ),
+      ]);
+      if (prefs && (!isActive || isActive())) {
+        setNotificationPrefs({
+          reminderEvent: prefs.reminderEvent,
+          updateEvent: prefs.updateEvent,
+          generalInfo: prefs.generalInfo,
+        });
+        setIsPrefsLoaded(true);
+      }
+    } catch (err) {
+      console.error("Gagal memuat preferensi notifikasi:", err);
+      if (!isActive || isActive()) {
+        setPrefError("Gagal memuat preferensi notifikasi.");
+      }
+    } finally {
+      if (!isActive || isActive()) {
+        setIsLoadingPrefs(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const authenticatedUser = authUser;
     if (isAuthLoading || !authenticatedUser) return;
@@ -226,25 +265,6 @@ export default function ProfilePage() {
     }
 
     let loadSeq = 0;
-
-    async function loadNotificationPrefs() {
-      try {
-        const prefs = await withTimeout(apiGetNotificationPreferences());
-        if (prefs && isMounted) {
-          setNotificationPrefs({
-            reminderEvent: prefs.reminderEvent,
-            updateEvent: prefs.updateEvent,
-            generalInfo: prefs.generalInfo,
-          });
-          setIsPrefsLoaded(true);
-        }
-      } catch (err) {
-        console.error("Gagal memuat preferensi notifikasi:", err);
-        if (isMounted) {
-          setPrefError("Gagal memuat preferensi notifikasi.");
-        }
-      }
-    }
 
     async function loadProfileEvents() {
       const seq = ++loadSeq;
@@ -317,7 +337,9 @@ export default function ProfilePage() {
     }
 
     void loadProfileEvents();
-    void loadNotificationPrefs();
+    void Promise.resolve().then(() => {
+      if (isMounted) void loadNotificationPrefs(() => isMounted);
+    });
     const unsubscribeTickets = subscribeToTickets(() => {
       if (isMounted) void loadProfileEvents();
     });
@@ -409,10 +431,12 @@ export default function ProfilePage() {
   }, []);
 
   const closeEditModal = () => {
+    if (isSavingProfile) return;
     if (editCloseTimerRef.current !== null) {
       window.clearTimeout(editCloseTimerRef.current);
       editCloseTimerRef.current = null;
     }
+    setIsClosingEditModal(false);
     revokeAvatarBlobUrl();
     setIsEditModalOpen(false);
   };
@@ -423,6 +447,7 @@ export default function ProfilePage() {
       window.clearTimeout(editCloseTimerRef.current);
       editCloseTimerRef.current = null;
     }
+    setIsClosingEditModal(false);
     revokeAvatarBlobUrl();
     setEditName(authUser.name || "");
     setEditEmail(authUser.email || "");
@@ -481,7 +506,7 @@ export default function ProfilePage() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUser || isSavingProfile) return;
+    if (!authUser || isSavingProfile || isClosingEditModal) return;
     if (!editName.trim()) {
       setProfileError("Nama lengkap wajib diisi.");
       return;
@@ -513,10 +538,11 @@ export default function ProfilePage() {
       const emailChanged = editEmail.trim().toLowerCase() !== authUser.email.toLowerCase();
       await updateProfile({
         name: editName.trim(),
-        email: editEmail.trim(),
+        ...(emailChanged ? { email: editEmail.trim() } : {}),
         university: editUniversity.trim() || null,
         avatarUrl: finalAvatarUrl,
       });
+      setEditAvatarFile(null);
 
       setProfileSuccess(
         emailChanged
@@ -524,11 +550,13 @@ export default function ProfilePage() {
           : "Profil berhasil diperbarui!"
       );
       if (!emailChanged) {
+        setIsClosingEditModal(true);
         if (editCloseTimerRef.current !== null) {
           window.clearTimeout(editCloseTimerRef.current);
         }
         editCloseTimerRef.current = window.setTimeout(() => {
           editCloseTimerRef.current = null;
+          setIsClosingEditModal(false);
           setProfileSuccess(null);
           revokeAvatarBlobUrl();
           setIsEditModalOpen(false);
@@ -1048,9 +1076,17 @@ export default function ProfilePage() {
 
             <div className="flex flex-col gap-3 pt-1">
               {prefError && (
-                <p className="text-[11px] font-medium text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
-                  {prefError}
-                </p>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
+                  <span>{prefError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadNotificationPrefs()}
+                    disabled={isLoadingPrefs}
+                    className="font-bold underline hover:text-red-800 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {isLoadingPrefs ? "Memuat..." : "Coba lagi"}
+                  </button>
+                </div>
               )}
               {/* Reminder Event */}
               <div className="flex items-start justify-between gap-3 p-3 rounded-lg border border-[#E4DCCF] bg-[#F7F4EE]/50">
@@ -1062,9 +1098,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={!isPrefsLoaded || Boolean(savingPrefs.reminderEvent)}
+                  disabled={!isPrefsLoaded || isLoadingPrefs || Boolean(savingPrefs.reminderEvent)}
                   onClick={() => handleTogglePref("reminderEvent")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 ${isLoadingPrefs || savingPrefs.reminderEvent ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"} ${
                     notificationPrefs.reminderEvent
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -1084,9 +1120,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={!isPrefsLoaded || Boolean(savingPrefs.updateEvent)}
+                  disabled={!isPrefsLoaded || isLoadingPrefs || Boolean(savingPrefs.updateEvent)}
                   onClick={() => handleTogglePref("updateEvent")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 ${isLoadingPrefs || savingPrefs.updateEvent ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"} ${
                     notificationPrefs.updateEvent
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -1106,9 +1142,9 @@ export default function ProfilePage() {
                 </div>
                 <button
                   type="button"
-                  disabled={!isPrefsLoaded || Boolean(savingPrefs.generalInfo)}
+                  disabled={!isPrefsLoaded || isLoadingPrefs || Boolean(savingPrefs.generalInfo)}
                   onClick={() => handleTogglePref("generalInfo")}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
+                  className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 disabled:opacity-60 ${isLoadingPrefs || savingPrefs.generalInfo ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"} ${
                     notificationPrefs.generalInfo
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-gray-200 text-gray-600"
@@ -1209,7 +1245,8 @@ export default function ProfilePage() {
               <button
                 type="button"
                 onClick={closeEditModal}
-                className="text-[#92959C] hover:text-[#29374A] cursor-pointer text-sm font-bold p-1"
+                disabled={isSavingProfile}
+                className="text-[#92959C] hover:text-[#29374A] cursor-pointer text-sm font-bold p-1 disabled:opacity-50 disabled:cursor-not-allowed"
                 aria-label="Tutup modal edit profil"
               >
                 ✕
@@ -1332,7 +1369,7 @@ export default function ProfilePage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingProfile}
+                  disabled={isSavingProfile || isClosingEditModal}
                   className="px-4 py-2 bg-[#315E9E] hover:bg-[#244777] text-white rounded-md font-bold text-xs transition cursor-pointer flex items-center gap-2 shadow-xs disabled:opacity-50"
                 >
                   {isSavingProfile ? (
