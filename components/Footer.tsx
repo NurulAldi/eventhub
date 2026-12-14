@@ -55,24 +55,30 @@ export default function Footer() {
             </div>
           </div>
 
-          {/* Akun */}
+          {/* Akun & Informasi */}
           <div className="flex flex-col gap-3">
-            <span className="text-xs font-bold text-white uppercase tracking-wider">Akun &amp; Bantuan</span>
+            <span className="text-xs font-bold text-white uppercase tracking-wider">Informasi &amp; Bantuan</span>
             <div className="flex flex-col gap-2 text-sm">
-              <Link href="/login" className="hover:text-white transition">Masuk</Link>
-              <Link href="/register" className="hover:text-white transition">Daftar Akun</Link>
+              <Link href="/tentang-kami" className="hover:text-white transition">Tentang Kami</Link>
+              <Link href="/syarat-ketentuan" className="hover:text-white transition">Syarat &amp; Ketentuan</Link>
+              <Link href="/kebijakan-pengembalian-dana" className="hover:text-white transition">Kebijakan Pengembalian Dana</Link>
+              <Link href="/kontak" className="hover:text-white transition">Kontak Kami</Link>
+              <Link href="/langganan" className="hover:text-white transition">Paket &amp; Langganan</Link>
               <Link href="/profil" className="hover:text-white transition">Profil Saya</Link>
-              <a href="mailto:support@eventhubkampus.id" className="hover:text-white transition">Hubungi Kami</a>
             </div>
           </div>
         </div>
 
         <div className="mt-10 pt-6 border-t border-gray-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-gray-500">
           <span>© 2026 EventHub Kampus. Semua Hak Dilindungi.</span>
-          <div className="flex items-center gap-4">
-            <a href="#" className="hover:text-gray-300 transition">Ketentuan Layanan</a>
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+            <Link href="/tentang-kami" className="hover:text-gray-300 transition">Tentang Kami</Link>
             <span>•</span>
-            <a href="#" className="hover:text-gray-300 transition">Kebijakan Privasi</a>
+            <Link href="/syarat-ketentuan" className="hover:text-gray-300 transition">Syarat &amp; Ketentuan</Link>
+            <span>•</span>
+            <Link href="/kebijakan-pengembalian-dana" className="hover:text-gray-300 transition">Kebijakan Refund</Link>
+            <span>•</span>
+            <Link href="/kontak" className="hover:text-gray-300 transition">Kontak Kami</Link>
           </div>
         </div>
       </div>
