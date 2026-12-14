@@ -99,7 +99,7 @@ export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 /**
  * Schema Pembuatan Event
  */
-export const createEventSchema = z.object({
+const createEventBaseSchema = z.object({
   eventType: z.enum(["event", "information"]).default("event"),
   title: z
     .string()
@@ -172,6 +172,16 @@ export const createEventSchema = z.object({
   contactPic: z.string().trim().optional(),
 });
 
+export const createEventSchema = createEventBaseSchema.superRefine((data, ctx) => {
+  if (data.eventType !== "information" && data.quota < 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["quota"],
+      message: "Kuota event minimal 1 peserta.",
+    });
+  }
+});
+
 export type CreateEventInput = z.infer<typeof createEventSchema>;
 
 /**
@@ -185,46 +195,54 @@ export type CreateEventInput = z.infer<typeof createEventSchema>;
  */
 const updateEventFields = {
   eventType: z.enum(["event", "information"]),
-  title: createEventSchema.shape.title,
-  description: createEventSchema.shape.description,
-  category: createEventSchema.shape.category,
-  date: createEventSchema.shape.date,
+  title: createEventBaseSchema.shape.title,
+  description: createEventBaseSchema.shape.description,
+  category: createEventBaseSchema.shape.category,
+  date: createEventBaseSchema.shape.date,
   timeZone: z.enum(EVENT_TIME_ZONES),
   durationDays: z.number().int().min(1, { message: "Durasi event minimal 1 hari." }),
-  time: createEventSchema.shape.time,
-  location: createEventSchema.shape.location,
-  latitude: createEventSchema.shape.latitude,
-  longitude: createEventSchema.shape.longitude,
+  time: createEventBaseSchema.shape.time,
+  location: createEventBaseSchema.shape.location,
+  latitude: createEventBaseSchema.shape.latitude,
+  longitude: createEventBaseSchema.shape.longitude,
   eventMode: z.enum(["offline", "online", "hybrid"]),
-  image: createEventSchema.shape.image,
+  image: createEventBaseSchema.shape.image,
   price: z
     .number()
     .int({ message: "Harga event harus berupa bilangan bulat." })
     .min(0, { message: "Harga event harus berupa angka positif atau 0 (gratis)." })
     .max(2147483647, { message: "Harga event melebihi batas maksimal." }),
-  organizer: createEventSchema.shape.organizer,
+  organizer: createEventBaseSchema.shape.organizer,
   quota: z
     .number()
     .int({ message: "Kuota event harus berupa bilangan bulat." })
     .min(0, { message: "Kuota event harus berupa angka lebih besar atau sama dengan 0." })
     .max(2147483647, { message: "Kuota event melebihi batas maksimal." }),
-  organizerType: createEventSchema.shape.organizerType,
-  institution: createEventSchema.shape.institution,
-  organizerContact: createEventSchema.shape.organizerContact,
-  registrationDeadline: createEventSchema.shape.registrationDeadline,
-  registrationUrl: createEventSchema.shape.registrationUrl,
+  organizerType: createEventBaseSchema.shape.organizerType,
+  institution: createEventBaseSchema.shape.institution,
+  organizerContact: createEventBaseSchema.shape.organizerContact,
+  registrationDeadline: createEventBaseSchema.shape.registrationDeadline,
+  registrationUrl: createEventBaseSchema.shape.registrationUrl,
   descriptionBlocks: z.array(z.any()).max(10, { message: "Maksimal 10 blok konten." }),
   requirements: z.array(z.string()),
-  purpose: createEventSchema.shape.purpose,
-  targetParticipants: createEventSchema.shape.targetParticipants,
-  speakers: createEventSchema.shape.speakers,
-  facilities: createEventSchema.shape.facilities,
-  contactPic: createEventSchema.shape.contactPic,
+  purpose: createEventBaseSchema.shape.purpose,
+  targetParticipants: createEventBaseSchema.shape.targetParticipants,
+  speakers: createEventBaseSchema.shape.speakers,
+  facilities: createEventBaseSchema.shape.facilities,
+  contactPic: createEventBaseSchema.shape.contactPic,
   status: z.enum(["pending_review", "needs_revision", "rejected", "active"]),
   rejectionReason: z.string(),
 };
 
-export const updateEventSchema = z.object(updateEventFields).partial();
+export const updateEventSchema = z.object(updateEventFields).partial().superRefine((data, ctx) => {
+  if (data.quota !== undefined && data.eventType !== "information" && data.quota < 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["quota"],
+      message: "Kuota event minimal 1 peserta.",
+    });
+  }
+});
 
 export type UpdateEventInput = z.infer<typeof updateEventSchema>;
 

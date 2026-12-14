@@ -15,12 +15,14 @@ export default function LoginPage() {
   const [isResending, setIsResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
     setErrorMsg("");
     setInfoMsg("");
+    setNeedsEmailVerification(false);
 
     if (!email || !password) {
       setErrorMsg("Mohon isi email kampus dan kata sandi Anda.");
@@ -30,10 +32,13 @@ export default function LoginPage() {
     setIsLoading(true);
     try {
       const authenticatedUser = await login(email, password);
+      setNeedsEmailVerification(false);
       router.push(authenticatedUser.role === "admin" ? "/dashboard" : "/profil");
     } catch (error) {
       setIsLoading(false);
-      setErrorMsg(error instanceof Error ? error.message : "Login gagal.");
+      const message = error instanceof Error ? error.message : "Login gagal.";
+      setErrorMsg(message);
+      setNeedsEmailVerification(message.toLowerCase().includes("belum diverifikasi"));
     }
   };
 
@@ -47,9 +52,10 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim() }),
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Email verifikasi gagal dikirim.");
       setErrorMsg("");
+      setNeedsEmailVerification(false);
       setInfoMsg(result.message);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : "Email verifikasi gagal dikirim.");
@@ -57,8 +63,6 @@ export default function LoginPage() {
       setIsResending(false);
     }
   };
-
-  const needsEmailVerification = errorMsg.toLowerCase().includes("belum diverifikasi");
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center py-12 px-6 bg-[#F7F4EE]">

@@ -77,6 +77,12 @@ export function pruneWishlistIds(userId: string, removedIds: string[]): boolean 
 let wishlistWriteQueue = Promise.resolve();
 let pendingWishlistWrites = 0;
 let wishlistMutationSeq = 0;
+let wishlistSessionGen = 0;
+
+export function invalidateWishlistSession() {
+  wishlistSessionGen += 1;
+  pendingWishlistWrites = 0;
+}
 
 export function toggleWishlist(userId: string, eventId: string): boolean {
   if (!userId || !eventId) return false;
@@ -86,6 +92,7 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
   const nextIds = isSaved ? ids.filter((id) => id !== eventId) : [...ids, eventId];
 
   // Optimistic update
+  const sessionGen = wishlistSessionGen;
   wishlistMutationSeq += 1;
   writeWishlistIds(userId, nextIds);
 
@@ -94,12 +101,15 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
   wishlistWriteQueue = wishlistWriteQueue
     .catch(() => undefined)
     .then(async () => {
+      if (sessionGen !== wishlistSessionGen) return;
       try {
         const res = await apiToggleWishlist(eventId, isSaved ? "remove" : "add");
+        if (sessionGen !== wishlistSessionGen) return;
         if (pendingWishlistWrites === 1 && res && Array.isArray(res.ids)) {
           writeWishlistIds(userId, res.ids);
         }
       } catch (err) {
+        if (sessionGen !== wishlistSessionGen) return;
         console.error("Gagal menyimpan wishlist ke database:", err);
         const currentIds = readWishlistIds(userId);
         const rolledBack = isSaved
@@ -111,7 +121,9 @@ export function toggleWishlist(userId: string, eventId: string): boolean {
           window.dispatchEvent(new CustomEvent(WISHLIST_ERROR_EVENT, { detail: message }));
         }
       } finally {
-        pendingWishlistWrites = Math.max(0, pendingWishlistWrites - 1);
+        if (sessionGen === wishlistSessionGen) {
+          pendingWishlistWrites = Math.max(0, pendingWishlistWrites - 1);
+        }
       }
     });
 

@@ -114,8 +114,14 @@ export async function PATCH(request: NextRequest) {
     if (authError) {
       return NextResponse.json({ error: authError.error }, { status: authError.status });
     }
+    if ((error as { code?: string })?.code === "23505") {
+      return NextResponse.json(
+        { error: "Email tersebut sudah digunakan atau sedang menunggu verifikasi." },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Terjadi kesalahan saat menyimpan profil." },
+      { error: "Terjadi kesalahan saat menyimpan profil." },
       { status: 500 }
     );
   }

@@ -10,7 +10,7 @@ import type { DescriptionBlock, EventStatus, EventRegistration } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import EventCard from "@/components/EventCard";
 import { Event, RegisteredEvent } from "@/types";
-import { isEventInWishlist, pruneWishlistIds, subscribeToWishlist, toggleWishlist } from "@/lib/wishlist";
+import { isEventInWishlist, pruneWishlistIds, subscribeToWishlist, subscribeToWishlistError, toggleWishlist } from "@/lib/wishlist";
 import { getPopularityLabel } from "@/lib/event-popularity";
 import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
 import { isHttpUrl } from "@/lib/http-url";
@@ -43,6 +43,9 @@ function EventDetailContent({ params }: Props) {
   // Registrations for event creator
   const [registrations, setRegistrations] = useState<EventRegistration[]>([]);
   const [isLoadingRegistrations, setIsLoadingRegistrations] = useState(false);
+  const [registrationsError, setRegistrationsError] = useState<string | null>(null);
+  const [registrationsReloadKey, setRegistrationsReloadKey] = useState(0);
+  const [wishlistError, setWishlistError] = useState<string | null>(null);
 
   // Admin: status change
   const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
@@ -146,6 +149,8 @@ function EventDetailContent({ params }: Props) {
       setIsSaved(false);
       setActiveTab("deskripsi");
       setRegistrations([]);
+      setRegistrationsError(null);
+      setWishlistError(null);
       setShowModal(false);
       setRegistrationSuccess(false);
       setShowTicketModal(false);
@@ -161,33 +166,6 @@ function EventDetailContent({ params }: Props) {
           setShowModal(false);
           setShowTicketModal(false);
           setShowAllRegistrationsModal(false);
-        }
-        if (user?.id) {
-          // Server sudah membuang event yang tidak aktif dari wishlist. Samakan
-          // salinan lokal agar tombol "Tersimpan" tidak tertinggal.
-          if (fetchedEvent.status && !["active", "published"].includes(fetchedEvent.status)) {
-            pruneWishlistIds(user.id, [fetchedEvent.id]);
-          }
-          setIsSaved(isEventInWishlist(user.id, fetchedEvent.id));
-          if (fetchedEvent.eventType !== "information") {
-            const userTickets = getRegisteredTickets(user.id);
-            const found = userTickets.find((ticket) => ticket.eventId === fetchedEvent.id);
-            if (found) {
-              setIsRegistered(true);
-              setRegisteredTicket(found);
-            }
-            try {
-              const serverTickets = await apiGetUserRegistrations();
-              if (isMounted) {
-                saveRegisteredTickets(user.id, serverTickets, { notify: false });
-                const sFound = serverTickets.find((t) => t.eventId === fetchedEvent.id);
-                setIsRegistered(Boolean(sFound));
-                setRegisteredTicket(sFound || null);
-              }
-            } catch {
-              // Abaikan jika gagal memuat tiket dari server; state lokal tetap dipakai.
-            }
-          }
         }
 
         try {
@@ -229,7 +207,68 @@ function EventDetailContent({ params }: Props) {
 
     loadData();
     return () => { isMounted = false; };
-  }, [id, user?.id]);
+  }, [id]);
+
+  // Sinkronkan status wishlist & registrasi pengguna tanpa me-reset halaman saat auth hydrate
+  useEffect(() => {
+    let isMounted = true;
+
+    async function syncUserEventState() {
+      if (!event?.id || !user?.id) {
+        if (!isMounted) return;
+        setIsSaved(false);
+        setIsRegistered(false);
+        setRegisteredTicket(null);
+        return;
+      }
+      const eventId = event.id;
+      const eventType = event.eventType;
+      const eventStatus = event.status;
+      const userId = user.id;
+
+      // Server sudah membuang event yang tidak aktif dari wishlist. Samakan
+      // salinan lokal agar tombol "Tersimpan" tidak tertinggal.
+      if (eventStatus && !["active", "published"].includes(eventStatus)) {
+        pruneWishlistIds(userId, [eventId]);
+      }
+      if (!isMounted) return;
+      setIsSaved(isEventInWishlist(userId, eventId));
+
+      if (eventType === "information") {
+        setIsRegistered(false);
+        setRegisteredTicket(null);
+        return;
+      }
+
+      const userTickets = getRegisteredTickets(userId);
+      const found = userTickets.find((ticket) => ticket.eventId === eventId);
+      setIsRegistered(Boolean(found));
+      setRegisteredTicket(found || null);
+
+      try {
+        const serverTickets = await apiGetUserRegistrations();
+        if (!isMounted) return;
+        saveRegisteredTickets(userId, serverTickets, { notify: false });
+        const sFound = serverTickets.find((t) => t.eventId === eventId);
+        setIsRegistered(Boolean(sFound));
+        setRegisteredTicket(sFound || null);
+      } catch {
+        // Abaikan jika gagal memuat tiket dari server; state lokal tetap dipakai.
+      }
+    }
+
+    void syncUserEventState();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [event?.id, event?.eventType, event?.status, user?.id]);
+
+  useEffect(() => {
+    return subscribeToWishlistError((message) => {
+      setWishlistError(message);
+    });
+  }, []);
 
   useEffect(() => {
     if (!event || !user) return;
@@ -267,6 +306,7 @@ function EventDetailContent({ params }: Props) {
 
     async function loadRegistrations() {
       setIsLoadingRegistrations(true);
+      setRegistrationsError(null);
       try {
         const data = await apiGetEventRegistrations(eventId);
         if (isMounted) {
@@ -274,6 +314,9 @@ function EventDetailContent({ params }: Props) {
         }
       } catch (err) {
         console.error("Error loading registrations:", err);
+        if (isMounted) {
+          setRegistrationsError(err instanceof Error ? err.message : "Gagal memuat daftar pendaftar.");
+        }
       } finally {
         if (isMounted) setIsLoadingRegistrations(false);
       }
@@ -281,7 +324,7 @@ function EventDetailContent({ params }: Props) {
 
     loadRegistrations();
     return () => { isMounted = false; };
-  }, [event, user, isEventCreator, isAdmin]);
+  }, [event, user, isEventCreator, isAdmin, registrationsReloadKey]);
 
   useEffect(() => {
     if (!event || !user) return;
@@ -792,7 +835,7 @@ function EventDetailContent({ params }: Props) {
                     Anda adalah penyelenggara event ini (tidak dapat mendaftar).
                   </p>
                 </div>
-              ) : isLoggedIn && isRegistered && event.price > 0 ? (
+              ) : isLoggedIn && isRegistered ? (
                 <button
                   type="button"
                   onClick={() => setShowTicketModal(true)}
@@ -802,14 +845,6 @@ function EventDetailContent({ params }: Props) {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
                   </svg>
                   Lihat E-Ticket QR (Terdaftar)
-                </button>
-              ) : isLoggedIn && isRegistered && event.price === 0 ? (
-                <button
-                  type="button"
-                  disabled
-                  className="flex-1 py-3 px-6 bg-gray-200 text-gray-500 font-bold text-sm rounded-xl cursor-not-allowed select-none text-center"
-                >
-                  Anda sudah terdaftar
                 </button>
               ) : isClosed ? (
                 <button
@@ -854,6 +889,7 @@ function EventDetailContent({ params }: Props) {
                     router.push("/login");
                     return;
                   }
+                  setWishlistError(null);
                   if (user?.id) setIsSaved(toggleWishlist(user.id, event.id));
                 }}
                 disabled={!isBookmarkable}
@@ -870,6 +906,19 @@ function EventDetailContent({ params }: Props) {
                 {isSaved ? "Tersimpan" : isBookmarkable ? "Simpan Event" : "Hanya konten aktif"}
               </button>
             </div>
+            {wishlistError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 flex items-center justify-between gap-2">
+                <span>{wishlistError}</span>
+                <button
+                  type="button"
+                  onClick={() => setWishlistError(null)}
+                  className="text-red-500 hover:text-red-700 font-bold"
+                  aria-label="Tutup pesan kesalahan wishlist"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
           </div>
           )}
@@ -877,9 +926,51 @@ function EventDetailContent({ params }: Props) {
 
         {event.eventType === "information" ? (
           <article className="mx-auto mb-10 max-w-3xl text-left">
-            <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-gray-900">
-              {event.title}
-            </h1>
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-gray-900">
+                {event.title}
+              </h1>
+              {isAdmin && (
+                <div className="relative inline-block shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setStatusDropdownOpen(!statusDropdownOpen)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${statusColors[event.status || "active"] || "bg-emerald-50 text-emerald-800 border-emerald-200"}`}
+                  >
+                    {statusOptions.find((o) => o.value === (event.status || "active"))?.label || (event.status || "active")}
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
+                  {statusDropdownOpen && (
+                    <div className="absolute right-0 mt-1.5 w-48 bg-white border border-gray-200 rounded-xl shadow-lg py-1 z-50">
+                      {statusOptions.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => handleStatusChange(option.value)}
+                          disabled={option.value === event.status || isUpdatingStatus}
+                          className={`flex w-full items-center gap-3 px-3 py-2 text-sm transition ${option.value === event.status ? "bg-blue-50 text-blue-700 font-semibold" : "text-gray-700 hover:bg-gray-50"}`}
+                        >
+                          {option.label}
+                          {option.value === event.status && (
+                            <svg className="ml-auto w-4 h-4 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                          {isUpdatingStatus && (
+                            <svg className="ml-auto w-4 h-4 animate-spin text-gray-600" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                            </svg>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             <div className="mt-4 flex items-center justify-between gap-4 border-y border-gray-200 py-3 text-sm">
               <span className="min-w-0 truncate font-semibold text-gray-800">{event.organizer}</span>
               <time className="shrink-0 text-gray-500" dateTime={event.date}>{formattedDate}</time>
@@ -1105,6 +1196,17 @@ function EventDetailContent({ params }: Props) {
                           </div>
                         </div>
                       ))}
+                    </div>
+                  ) : registrationsError ? (
+                    <div className="text-center py-10 px-4 rounded-xl border border-red-200 bg-red-50">
+                      <p className="text-sm font-semibold text-red-700">{registrationsError}</p>
+                      <button
+                        type="button"
+                        onClick={() => setRegistrationsReloadKey((prev) => prev + 1)}
+                        className="mt-3 px-4 py-2 bg-red-600 text-white text-xs font-semibold rounded-lg hover:bg-red-700 transition cursor-pointer"
+                      >
+                        Coba Lagi
+                      </button>
                     </div>
                   ) : registrations.length === 0 ? (
                     <div className="text-center py-12">

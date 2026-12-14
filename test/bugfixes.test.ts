@@ -4,6 +4,7 @@ import { getCalendarDaysDiff } from "../lib/event-lifecycle";
 import { validateEventInput } from "../lib/services/event-service";
 import { createEventSchema, updateEventSchema } from "../lib/validations";
 import { requestMidtransRefund } from "../lib/payments/midtrans";
+import { decideOutcome } from "../lib/monetization/order-state";
 
 test("getCalendarDaysDiff respects WIB, WITA, and WIT timezones", () => {
   // 2026-05-10 15:30:00Z = 22:30 WIB (May 10), 23:30 WITA (May 10), 00:30 WIT (May 11)
@@ -106,4 +107,87 @@ test("requestMidtransRefund treats HTTP 200 non-JSON / missing status_code as am
     if (prevProd === undefined) delete process.env.MIDTRANS_IS_PRODUCTION;
     else process.env.MIDTRANS_IS_PRODUCTION = prevProd;
   }
+});
+
+test("requestMidtransRefund treats HTTP 200 JSON status_code 5xx as ambiguous", async () => {
+  const prevKey = process.env.MIDTRANS_SERVER_KEY;
+  const prevProd = process.env.MIDTRANS_IS_PRODUCTION;
+  const prevFetch = globalThis.fetch;
+
+  process.env.MIDTRANS_SERVER_KEY = "SB-Mid-server-test-key";
+  process.env.MIDTRANS_IS_PRODUCTION = "false";
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ status_code: "504", status_message: "Gateway Timeout" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })) as typeof fetch;
+
+  try {
+    const res = await requestMidtransRefund({
+      orderId: "order-504",
+      amount: 50000,
+      reason: "Test refund 504",
+      refundKey: "refund-504",
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.ambiguous, true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.MIDTRANS_SERVER_KEY;
+    else process.env.MIDTRANS_SERVER_KEY = prevKey;
+    if (prevProd === undefined) delete process.env.MIDTRANS_IS_PRODUCTION;
+    else process.env.MIDTRANS_IS_PRODUCTION = prevProd;
+  }
+});
+
+test("decideOutcome handles chargeback on paid_late, refund_pending, and terminal states", () => {
+  const expiresAt = new Date("2026-06-01T12:00:00Z");
+
+  const paidLateOutcome = decideOutcome({
+    currentStatus: "paid_late",
+    providerStatus: "chargeback",
+    paidAt: null,
+    expiresAt,
+  });
+  assert.equal(paidLateOutcome.target, "disputed");
+  assert.ok(paidLateOutcome.needsReview);
+
+  const refundPendingOutcome = decideOutcome({
+    currentStatus: "refund_pending",
+    providerStatus: "partial_chargeback",
+    paidAt: null,
+    expiresAt,
+  });
+  assert.equal(refundPendingOutcome.target, "disputed");
+  assert.ok(refundPendingOutcome.needsReview);
+
+  const refundedOutcome = decideOutcome({
+    currentStatus: "refunded",
+    providerStatus: "chargeback",
+    paidAt: null,
+    expiresAt,
+  });
+  assert.equal(refundedOutcome.target, null);
+  assert.ok(refundedOutcome.needsReview);
+});
+
+test("quota: 0 is rejected for regular events but allowed for information posts", () => {
+  const baseEvent = {
+    eventType: "event" as const,
+    title: "Seminar Teknologi",
+    description: "Deskripsi seminar teknologi minimal sepuluh karakter.",
+    category: "Seminar",
+    date: "2026-07-10",
+    location: "Aula Utama",
+    image: "https://example.com/poster.jpg",
+    organizer: "BEM",
+    quota: 0,
+  };
+  assert.equal(createEventSchema.safeParse(baseEvent).success, false);
+  assert.equal(createEventSchema.safeParse({ ...baseEvent, eventType: "information" }).success, true);
+  assert.equal(updateEventSchema.safeParse({ quota: 0 }).success, false);
+  assert.equal(updateEventSchema.safeParse({ eventType: "information", quota: 0 }).success, true);
+
+  assert.equal(validateEventInput({ eventType: "event", quota: 0 }, true).valid, false);
+  assert.equal(validateEventInput({ eventType: "information", quota: 0 }, true).valid, true);
 });

@@ -136,14 +136,14 @@ export default function PembayaranPage() {
     return () => controller.abort();
   }, [tab, tick, isAuthLoading, user?.role]);
 
-  const open = (id: string) => {
+  const open = (id: string, options?: { preserveMsg?: boolean }) => {
     const seq = ++detailSeqRef.current;
     return api<Detail>(`/api/admin/orders/${encodeURIComponent(id)}`)
       .then((d) => {
         if (detailSeqRef.current === seq) setDetail(d);
       })
       .catch((e) => {
-        if (detailSeqRef.current === seq) setMsg(e.message);
+        if (detailSeqRef.current === seq && !options?.preserveMsg) setMsg(e.message);
       });
   };
 
@@ -170,7 +170,7 @@ export default function PembayaranPage() {
         setMsg(`Berhasil: ${JSON.stringify(res)}`);
       }
       reload();
-      await open(orderId);
+      await open(orderId, { preserveMsg: true });
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Gagal.");
     } finally {

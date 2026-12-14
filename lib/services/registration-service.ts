@@ -50,9 +50,9 @@ export async function registerUserForEvent(
   try {
     await client.query("BEGIN;");
 
-    // 1. Verifikasi akun pengguna
+    // 1. Verifikasi & kunci shared akun pengguna agar penghapusan user tidak race dengan registrasi
     const userRes = await client.query<UserRow>(
-      "SELECT id, name, email, role, is_active FROM users WHERE id = $1",
+      "SELECT id, name, email, role, is_active FROM users WHERE id = $1 FOR SHARE",
       [userId]
     );
     const user = userRes.rows[0];

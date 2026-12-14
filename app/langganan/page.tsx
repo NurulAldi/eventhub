@@ -51,18 +51,22 @@ export default function LanggananPage() {
   const [message, setMessage] = useState("");
   const effectiveAccessInfo = user?.postingAccess;
 
+  const LAST_ORDER_KEY = "eventhub_last_order:langganan";
+
   const refresh = useCallback(async (sync = false) => {
     const urlOrderId =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("order_id") : null;
-    const stored = urlOrderId || sessionStorage.getItem("eventhub_last_order");
+    const stored = urlOrderId || sessionStorage.getItem(LAST_ORDER_KEY);
     if (sync && stored) {
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(stored)}?sync=1`, { cache: "no-store" });
         if (res.ok) {
-          const { order } = await res.json();
-          if (order.status !== "pending") sessionStorage.removeItem("eventhub_last_order");
+          const { order } = await res.json().catch(() => ({}));
+          if (!order || order.kind !== "posting_access" || order.status !== "pending") {
+            sessionStorage.removeItem(LAST_ORDER_KEY);
+          }
         } else if (res.status === 404) {
-          sessionStorage.removeItem("eventhub_last_order");
+          sessionStorage.removeItem(LAST_ORDER_KEY);
         }
       } catch {
         // Kegagalan sinkronisasi tidak boleh memblokir pemuatan riwayat order.
@@ -74,7 +78,8 @@ export default function LanggananPage() {
       const data = await list.json().catch(() => ({}));
       throw new Error(data.error || "Gagal memuat riwayat pembelian.");
     }
-    setOrders((await list.json()).orders);
+    const listData = await list.json().catch(() => ({ orders: [] }));
+    setOrders(Array.isArray(listData.orders) ? listData.orders : []);
   }, [refreshUser]);
 
   useEffect(() => {
@@ -100,10 +105,10 @@ export default function LanggananPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sku }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Checkout gagal.");
-      if (!data.order.redirectUrl) throw new Error("Tautan pembayaran belum tersedia. Coba lagi sebentar.");
-      sessionStorage.setItem("eventhub_last_order", data.order.id);
+      if (!data.order?.redirectUrl) throw new Error("Tautan pembayaran belum tersedia. Coba lagi sebentar.");
+      sessionStorage.setItem(LAST_ORDER_KEY, data.order.id);
       window.location.assign(data.order.redirectUrl);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Checkout gagal.");

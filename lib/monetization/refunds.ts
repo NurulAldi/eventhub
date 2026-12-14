@@ -140,6 +140,27 @@ export async function executeRefund(
     if (!refund) throw new RefundError("Refund tidak ditemukan.", 404);
     if (refund.status !== "pending") throw new RefundError("Refund ini sudah diselesaikan.");
 
+    const order = (
+      await lockClient.query<{ status: string; amount_idr: number }>(
+        "SELECT status, amount_idr FROM orders WHERE id = $1",
+        [refund.order_id]
+      )
+    ).rows[0];
+    if (!order || !isOrderStatus(order.status)) {
+      throw new RefundError("Order tidak ditemukan.", 404);
+    }
+
+    const plan = planRefund({
+      orderStatus: order.status as OrderStatus,
+      orderAmount: order.amount_idr,
+      alreadyRefunded: await confirmedTotal(lockClient, refund.order_id),
+      requested: refund.amount_idr,
+      allowOutOfBandRefunded: false,
+    });
+    if (!plan.ok) {
+      throw new RefundError(plan.error);
+    }
+
     const result = await requestMidtransRefund({
       orderId: refund.order_id,
       amount: refund.amount_idr,

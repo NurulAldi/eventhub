@@ -60,7 +60,7 @@ export async function apiGetAdminStats(): Promise<AdminStats> {
     method: "GET",
     cache: "no-store",
   });
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.error || `Gagal mengambil statistik admin (HTTP ${response.status})`);
   }

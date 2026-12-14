@@ -8,16 +8,8 @@ import { apiGetEvents } from "@/lib/api";
 import { Event } from "@/types";
 import { useAuth } from "@/context/AuthContext";
 import { getPopularityLabel, getRegistrationPercentage } from "@/lib/event-popularity";
-import { getEventLifecycleStatus } from "@/lib/event-lifecycle";
+import { getCalendarDaysDiff, getEventLifecycleStatus } from "@/lib/event-lifecycle";
 import { EVENT_CATEGORIES } from "@/lib/categories";
-
-/** Returns days until a date string (YYYY-MM-DD), or null */
-function getDaysUntil(dateStr: string | undefined, todayTime: number | null): number | null {
-  if (!dateStr || !todayTime) return null;
-  const target = new Date(`${dateStr}T00:00:00`);
-  const diff = Math.ceil((target.getTime() - todayTime) / (1000 * 60 * 60 * 24));
-  return diff;
-}
 
 const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   Lomba: (
@@ -132,6 +124,7 @@ function HomePageContent() {
     .slice(0, 4);
 
   const ongoingEvents = [...events]
+    .filter((e) => e.eventType !== "information")
     .filter((e) => !["completed", "cancelled"].includes(e.status || ""))
     .filter((e) => {
       const lifecycle = getEventLifecycleStatus(e);
@@ -341,7 +334,9 @@ function HomePageContent() {
               ) : deadlineEvents.length > 0 ? (
                 <div className="flex flex-col gap-3">
                   {deadlineEvents.map((evt) => {
-                    const daysLeft = getDaysUntil(evt.registrationDeadline, todayTime);
+                    const daysLeft = evt.registrationDeadline
+                      ? getCalendarDaysDiff(evt.registrationDeadline, new Date(todayTime), evt.timeZone)
+                      : null;
                     const deadlineDate = evt.registrationDeadline
                       ? new Date(`${evt.registrationDeadline}T00:00:00`)
                       : null;

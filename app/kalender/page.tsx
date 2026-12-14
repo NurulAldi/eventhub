@@ -3,15 +3,8 @@
 import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { apiGetEvents } from "@/lib/api";
+import { getCalendarDaysDiff } from "@/lib/event-lifecycle";
 import { Event } from "@/types";
-
-/** Returns days until a date string (YYYY-MM-DD), or null */
-function getDaysUntil(dateStr: string | undefined, todayTime: number | null): number | null {
-  if (!dateStr || !todayTime) return null;
-  const target = new Date(`${dateStr}T00:00:00`);
-  const diff = Math.ceil((target.getTime() - todayTime) / (1000 * 60 * 60 * 24));
-  return diff;
-}
 
 const CATEGORY_DOT_COLOR: Record<string, string> = {
   Lomba: "bg-red-500",
@@ -403,7 +396,9 @@ function CalendarPageContent() {
               {deadlineEvents.length > 0 ? (
                 <div className="flex flex-col divide-y divide-gray-100">
                   {deadlineEvents.map((evt) => {
-                    const daysLeft = getDaysUntil(evt.registrationDeadline, todayTime);
+                    const daysLeft = evt.registrationDeadline
+                      ? getCalendarDaysDiff(evt.registrationDeadline, new Date(todayTime), evt.timeZone)
+                      : null;
                     const deadlineDate = evt.registrationDeadline
                       ? new Date(`${evt.registrationDeadline}T00:00:00`)
                       : null;
@@ -460,7 +455,7 @@ function CalendarPageContent() {
             <div className="bg-white border border-gray-200 rounded-xl shadow-sm p-5">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="font-bold text-gray-900 text-sm">Detail Event</h3>
-                {detailEvent && (
+                {detailEvent && ["active", "published"].includes(detailEvent.status || "") && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-green-50 text-green-700 text-[11px] font-semibold border border-green-100">
                     <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                       <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />

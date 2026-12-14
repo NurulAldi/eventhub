@@ -42,14 +42,14 @@ export async function POST(request: NextRequest) {
          email_verification_token_hash, email_verification_expires_at
        )
        VALUES ($1, $2, $3, $4, 'user', FALSE, $5, $6)
-       ON CONFLICT (email) DO UPDATE
+       ON CONFLICT (LOWER(email)) DO UPDATE
        SET name = EXCLUDED.name,
            university = EXCLUDED.university,
            password_hash = EXCLUDED.password_hash,
            email_verification_token_hash = EXCLUDED.email_verification_token_hash,
            email_verification_expires_at = EXCLUDED.email_verification_expires_at,
            updated_at = CURRENT_TIMESTAMP
-       WHERE users.email_verified = FALSE
+       WHERE users.email_verified = FALSE AND users.is_active = TRUE
        RETURNING id`,
       [
         name,
@@ -62,6 +62,16 @@ export async function POST(request: NextRequest) {
     );
 
     if (!user) {
+      const existing = await queryOne<{ is_active: boolean }>(
+        `SELECT is_active FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+        [email]
+      );
+      if (existing && !existing.is_active) {
+        return NextResponse.json(
+          { error: "Akun dengan email ini telah dinonaktifkan oleh administrator." },
+          { status: 403 }
+        );
+      }
       return NextResponse.json({ error: "Email tersebut sudah terdaftar." }, { status: 409 });
     }
 

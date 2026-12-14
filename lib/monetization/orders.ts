@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { getPool, query, queryOne } from "@/lib/db";
+import { DAY_MS } from "@/lib/monetization/config";
 import { grantPostingAccess } from "@/lib/monetization/entitlements";
 import { enqueuePaymentEmail, tryDeliverPaymentEmails } from "@/lib/monetization/payment-emails";
 import {
@@ -15,6 +16,7 @@ import {
 import { getPromotionEligibility, promotionKindToType, type PromotionType } from "@/lib/monetization/promotion-rules";
 import {
   computeExtensionWindow,
+  effectiveArchiveExpiresAt,
   getExtensionEligibility,
   type ListingState,
 } from "@/lib/monetization/listing";
@@ -70,6 +72,8 @@ export interface OrderView {
   id: string;
   status: OrderStatus;
   sku: string;
+  kind: string;
+  eventId: string | null;
   name: string;
   amountIdr: number;
   currency: string;
@@ -87,6 +91,8 @@ function toView(row: OrderRow): OrderView {
     id: row.id,
     status: row.status as OrderStatus,
     sku: row.product_snapshot.sku,
+    kind: row.product_snapshot.kind,
+    eventId: row.event_id ?? null,
     name: row.product_snapshot.name,
     amountIdr: row.amount_idr,
     currency: row.currency,
@@ -198,6 +204,7 @@ export async function createCheckoutOrder(
   let orderCreatedAt: Date;
   let snapshot: ProductSnapshot;
   let resolvedEventId: string | null = null;
+  let effectiveTtlMinutes = ORDER_TTL_MINUTES;
   try {
     // Kedaluwarsakan order pending sebelum mengunci row user untuk menghindari deadlock AB-BA.
     await expireStaleOrders(input.user.id);
@@ -238,9 +245,18 @@ export async function createCheckoutOrder(
       if (!promoEvent || promoEvent.created_by !== input.user.id) {
         throw new CheckoutError("Event tidak ditemukan.", 404);
       }
-      const eligibility = getPromotionEligibility(toPromotable(promoEvent), product.duration_days, new Date());
+      const promotable = toPromotable(promoEvent);
+      const eligibility = getPromotionEligibility(promotable, product.duration_days, new Date());
       if (!eligibility.eligible) {
         throw new CheckoutError(eligibility.message ?? "Event tidak layak untuk promosi.", 409);
+      }
+      if (promotable.eventEndsAt) {
+        const deadlineMs = promotable.eventEndsAt.getTime() - product.duration_days * DAY_MS;
+        const remainingMinutes = Math.floor((deadlineMs - Date.now()) / 60_000);
+        if (remainingMinutes < 1) {
+          throw new CheckoutError("Sisa waktu kelayakan promosi tidak mencukupi untuk checkout.", 409);
+        }
+        effectiveTtlMinutes = Math.min(ORDER_TTL_MINUTES, remainingMinutes);
       }
       eventId = promoEvent.id;
     }
@@ -258,9 +274,18 @@ export async function createCheckoutOrder(
       if (!event || event.created_by !== input.user.id) {
         throw new CheckoutError("Event tidak ditemukan.", 404);
       }
-      const eligibility = getExtensionEligibility(toListingState(event), new Date());
+      const listingState = toListingState(event);
+      const eligibility = getExtensionEligibility(listingState, new Date());
       if (!eligibility.eligible) {
         throw new CheckoutError(eligibility.message ?? "Event tidak dapat diperpanjang.", 409);
+      }
+      const archiveDeadline = effectiveArchiveExpiresAt(listingState);
+      if (archiveDeadline) {
+        const remainingMinutes = Math.floor((archiveDeadline.getTime() - Date.now()) / 60_000);
+        if (remainingMinutes < 1) {
+          throw new CheckoutError("Sisa masa tenggang perpanjangan tidak mencukupi untuk checkout.", 409);
+        }
+        effectiveTtlMinutes = Math.min(ORDER_TTL_MINUTES, remainingMinutes);
       }
       eventId = event.id;
     }
@@ -332,7 +357,7 @@ export async function createCheckoutOrder(
         JSON.stringify(snapshot),
         product.price_idr,
         key || `auto:${crypto.randomUUID()}`,
-        ORDER_TTL_MINUTES,
+        effectiveTtlMinutes,
         eventId,
       ]
     );
@@ -378,7 +403,7 @@ export async function createCheckoutOrder(
       orderId,
       grossAmount: snapshot.priceIdr,
       itemName: snapshot.name,
-      expiresInMinutes: ORDER_TTL_MINUTES,
+      expiresInMinutes: effectiveTtlMinutes,
       startTime: orderCreatedAt,
       customer: { name: input.user.name, email: input.user.email },
       finishUrl: resolvedFinishUrl,
@@ -398,6 +423,11 @@ export async function createCheckoutOrder(
         "pending",
         "cancelled",
         "Gagal membuat transaksi di provider"
+      );
+      await failClient.query(
+        `UPDATE orders SET idempotency_key = $2, updated_at = CURRENT_TIMESTAMP
+          WHERE id = $1 AND provider_token IS NULL`,
+        [orderId, `failed:${orderId}`]
       );
       await failClient.query("COMMIT");
     } catch {
@@ -723,12 +753,22 @@ export async function processMidtransNotification(
   const orderId = String(payload.order_id);
   if (!isUuid(orderId)) return { kind: "ignored" }; // mis. tes dari dashboard Midtrans
 
+  let refundDedupeKey =
+    payload.refund_amount != null && String(payload.refund_amount) !== ""
+      ? String(payload.refund_amount)
+      : "";
+  if (!refundDedupeKey && Array.isArray(payload.refunds)) {
+    const items = payload.refunds as Array<Record<string, unknown>>;
+    const totalRefund = items.reduce((sum, item) => sum + (Number(item?.refund_amount) || 0), 0);
+    refundDedupeKey = `count=${items.length},total=${totalRefund}`;
+  }
+
   const eventId = [
     payload.transaction_id ?? orderId,
     payload.transaction_status,
     payload.status_code,
     payload.fraud_status ?? "",
-    payload.refund_amount ?? "",
+    refundDedupeKey,
   ].join(":");
 
   const inserted = await queryOne<{ id: string }>(

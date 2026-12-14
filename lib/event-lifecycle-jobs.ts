@@ -1,5 +1,6 @@
 import { query, queryOne } from "@/lib/db";
 import { EmailDeliveryError, sendListingExpiryReminder } from "@/lib/email-monetization";
+import { syncEventStatuses } from "@/lib/services/event-service";
 import { removeInactiveEventsFromWishlists } from "@/lib/services/wishlist-service";
 
 const EMAIL_BATCH_SIZE = 5;
@@ -89,6 +90,11 @@ async function archiveExpiredEvents(): Promise<number> {
      )
      UPDATE events e
      SET archived_at = CURRENT_TIMESTAMP,
+         status = CASE
+           WHEN e.status IN ('active', 'published') AND e.event_ends_at <= CURRENT_TIMESTAMP
+           THEN 'completed'
+           ELSE e.status
+         END,
          updated_at = CURRENT_TIMESTAMP
      FROM due_events d
      WHERE e.id = d.id
@@ -251,6 +257,7 @@ export async function runEventLifecycleJob(): Promise<EventLifecycleJobResult> {
   if (!jobRun) throw new Error("Tidak dapat mencatat awal job event lifecycle.");
 
   try {
+    await syncEventStatuses();
     const remindersQueued = await queueDueReminders();
     const eventsArchived = await archiveExpiredEvents();
     await removeInactiveEventsFromWishlists();

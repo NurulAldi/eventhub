@@ -209,6 +209,10 @@ export async function initSchema(): Promise<void> {
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP WITH TIME ZONE;`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_email VARCHAR(255);`);
     await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower_unique
+      ON users (LOWER(email));
+    `);
+    await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_pending_email_unique
       ON users (LOWER(pending_email))
       WHERE pending_email IS NOT NULL;

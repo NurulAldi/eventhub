@@ -52,6 +52,8 @@ function getOrderStatusNotice(status: string): StatusNotice | null {
 function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const searchParams = useSearchParams();
+  const urlOrderId = searchParams.get("order_id");
+  const lastOrderKey = `eventhub_last_order:perpanjang:${id}`;
   const { user, isLoading } = useAuth();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [error, setError] = useState("");
@@ -60,7 +62,7 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
   const [busySku, setBusySku] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     let active = true;
     let reqSeq = 0;
     Promise.resolve().then(() => {
@@ -73,7 +75,7 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
     const loadOffer = async () => {
       const seq = ++reqSeq;
       const res = await fetch(`/api/events/${encodeURIComponent(id)}/extension`, { cache: "no-store" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!active || seq !== reqSeq) return;
       if (!res.ok) setError(data.error || "Gagal memuat opsi perpanjangan.");
       else {
@@ -85,20 +87,24 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
     // Muat penawaran langsung tanpa menunggu panggilan jaringan ke Midtrans agar konten cepat tampil.
     loadOffer().catch(() => active && setError("Gagal memuat opsi perpanjangan."));
 
-    const orderId = searchParams.get("order_id") || sessionStorage.getItem("eventhub_last_order");
+    const orderId = urlOrderId || sessionStorage.getItem(lastOrderKey);
     if (orderId) {
       Promise.resolve().then(() => active && setSyncing(true));
       (async () => {
         try {
           const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}?sync=1`, { cache: "no-store" });
           if (res.status === 404) {
-            sessionStorage.removeItem("eventhub_last_order");
+            sessionStorage.removeItem(lastOrderKey);
             return;
           }
           if (!res.ok) return;
-          const { order } = await res.json();
+          const { order } = await res.json().catch(() => ({}));
+          if (!order || order.kind !== "listing_extension" || order.eventId !== id) {
+            sessionStorage.removeItem(lastOrderKey);
+            return;
+          }
           if (order.status !== "pending") {
-            sessionStorage.removeItem("eventhub_last_order");
+            sessionStorage.removeItem(lastOrderKey);
             const notice = getOrderStatusNotice(order.status);
             if (active && notice) setStatusNotice(notice);
             await loadOffer();
@@ -116,7 +122,7 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
     return () => {
       active = false;
     };
-  }, [id, user, searchParams]);
+  }, [id, user?.id, urlOrderId, lastOrderKey]);
 
   useEffect(() => {
     const onPageShow = () => setBusySku(null);
@@ -134,10 +140,10 @@ function PerpanjangContent({ params }: { params: Promise<{ id: string }> }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sku, eventId: id }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Checkout gagal.");
-      if (!data.order.redirectUrl) throw new Error("Tautan pembayaran belum tersedia.");
-      sessionStorage.setItem("eventhub_last_order", data.order.id);
+      if (!data.order?.redirectUrl) throw new Error("Tautan pembayaran belum tersedia.");
+      sessionStorage.setItem(lastOrderKey, data.order.id);
       window.location.assign(data.order.redirectUrl);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Checkout gagal.");

@@ -27,7 +27,11 @@ export async function POST(request: NextRequest) {
        SET email_verification_token_hash = $1,
            email_verification_expires_at = $2,
            updated_at = CURRENT_TIMESTAMP
-       WHERE LOWER(email) = LOWER($3) AND email_verified = FALSE AND is_active = TRUE
+       WHERE is_active = TRUE
+         AND (
+           (LOWER(email) = LOWER($3) AND email_verified = FALSE)
+           OR LOWER(pending_email) = LOWER($3)
+         )
        RETURNING name`,
       [verification.tokenHash, verification.expiresAt, validation.data.email]
     );

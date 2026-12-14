@@ -1,7 +1,7 @@
 "use client";
 
-import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { DragEvent, FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { apiCreateEvent, apiGetEventById, apiUpdateEvent } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -186,8 +186,10 @@ const createInitialForm = (organizer = "") => ({
 });
 const initialForm = createInitialForm();
 
-export default function EventSubmissionPage() {
+function EventSubmissionContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const editId = searchParams.get("edit");
   const { user, isLoading: isAuthLoading } = useAuth();
   const [form, setForm] = useState<ReturnType<typeof createInitialForm>>(() => createInitialForm(user?.name));
   const [error, setError] = useState("");
@@ -201,6 +203,12 @@ export default function EventSubmissionPage() {
   const [pendingImageFile, setPendingImageFile] = useState<File>();
   const [pendingDescriptionFiles, setPendingDescriptionFiles] = useState<Record<string, File>>({});
   const errorTimerRef = useRef<number | null>(null);
+  const prevEditIdRef = useRef<string | null>(editId);
+  const userNameRef = useRef(user?.name);
+
+  useEffect(() => {
+    userNameRef.current = user?.name;
+  }, [user?.name]);
 
   useEffect(() => {
     return () => {
@@ -221,89 +229,106 @@ export default function EventSubmissionPage() {
   }, [editTargetId, user?.name]);
 
   useEffect(() => {
-    if (isAuthLoading || !user || user.role !== "user") return;
+    const previousEditId = prevEditIdRef.current;
+    prevEditIdRef.current = editId;
+
+    if (!editId) {
+      if (previousEditId !== null) {
+        setEditingEventId(null);
+        setEditTargetId(null);
+        setEditBlockedReason(null);
+        setError("");
+        setFieldErrors({});
+        setPendingImageFile(undefined);
+        setPendingDescriptionFiles({});
+        setForm(createInitialForm(userNameRef.current));
+      }
+      return;
+    }
+
+    if (isAuthLoading || !user?.id || user.role !== "user") return;
     let isMounted = true;
-    const timer = window.setTimeout(() => {
-      const eventId = new URLSearchParams(window.location.search).get("edit");
-      if (!eventId) return;
-      setEditTargetId(eventId);
-      void apiGetEventById(eventId).then((event) => {
-        if (!isMounted) return;
-        if (event.createdBy && event.createdBy !== user.id) {
-          const reason = "Anda tidak memiliki izin untuk mengedit pengajuan event ini.";
-          setEditBlockedReason(reason);
-          setError(reason);
-          return;
-        }
-        if (["rejected", "completed", "cancelled"].includes(event.status || "") || Boolean(event.archivedAt)) {
-          const reason = event.archivedAt
-            ? "Event yang telah diarsipkan tidak dapat diedit."
-            : event.status === "rejected"
-              ? "Pengajuan event yang ditolak tidak dapat diedit."
-              : event.status === "completed"
-                ? "Event yang sudah selesai tidak dapat diedit."
-                : "Event yang sudah dibatalkan tidak dapat diedit.";
-          setEditBlockedReason(reason);
-          setError(reason);
-          return;
-        }
-        if (!event.image) {
-          setError("Event ini belum memiliki sampul. Unggah sampul baru sebelum menyimpan perubahan.");
-        }
-        const [startTime = "", endTime = ""] = parseTimeRange(event.time);
-        const [startHour = "", startMinute = ""] = startTime.split(":");
-        const [endHour = "", endMinute = ""] = endTime.split(":");
-        // Form diisi utuh dari data event lalu dipasang sekali, agar peta tidak
-        // pernah dirender dengan nilai default atau dirender ulang saat mode/titik berubah.
-        setForm({
-          ...initialForm,
-          eventType: event.eventType || "event",
-          organizer: event.organizer,
-          organizerType: event.organizerType || "",
-          institution: event.institution || "",
-          title: event.title,
-          category: event.category,
-          eventMode: event.eventMode || initialForm.eventMode,
-          image: event.image || "",
-          description: event.description,
-          descriptionBlocks: event.descriptionBlocks?.length
-            ? event.descriptionBlocks
-            : [{ ...makeBlock("paragraph", "legacy-description"), content: event.description }],
-          purpose: event.purpose || "",
-          targetParticipants: event.targetParticipants || "",
-          speakers: event.speakers || "",
-          date: event.date,
-          durationDays: String(event.durationDays ?? 1),
-          timeZone: event.timeZone || "Asia/Jakarta",
-          time: startTime,
-          startHour,
-          startMinute,
-          endTime,
-          endHour,
-          endMinute,
-          registrationDeadline: event.registrationDeadline || "",
-          location: event.location,
-          latitude: event.latitude ?? null,
-          longitude: event.longitude ?? null,
-          quota: String(event.quota ?? 100),
-          price: String(event.price ?? 0),
-          facilities: parseList(event.facilities),
-          requirements: event.requirements || [],
-          contactPic: event.contactPic || "",
-          eventLink: event.registrationUrl || "",
-          rejectionReason: event.rejectionReason || "",
-        });
-        setEditingEventId(eventId);
-      }).catch((loadError) => {
-        if (!isMounted) return;
-        setError(loadError instanceof Error ? loadError.message : "Gagal memuat pengajuan event.");
+    const currentUserId = user.id;
+    setEditTargetId(editId);
+    setEditBlockedReason(null);
+    setError("");
+
+    void apiGetEventById(editId).then((event) => {
+      if (!isMounted) return;
+      if (event.createdBy && event.createdBy !== currentUserId) {
+        const reason = "Anda tidak memiliki izin untuk mengedit pengajuan event ini.";
+        setEditBlockedReason(reason);
+        setError(reason);
+        return;
+      }
+      if (["rejected", "completed", "cancelled"].includes(event.status || "") || Boolean(event.archivedAt)) {
+        const reason = event.archivedAt
+          ? "Event yang telah diarsipkan tidak dapat diedit."
+          : event.status === "rejected"
+            ? "Pengajuan event yang ditolak tidak dapat diedit."
+            : event.status === "completed"
+              ? "Event yang sudah selesai tidak dapat diedit."
+              : "Event yang sudah dibatalkan tidak dapat diedit.";
+        setEditBlockedReason(reason);
+        setError(reason);
+        return;
+      }
+      if (!event.image) {
+        setError("Event ini belum memiliki sampul. Unggah sampul baru sebelum menyimpan perubahan.");
+      }
+      const [startTime = "", endTime = ""] = parseTimeRange(event.time);
+      const [startHour = "", startMinute = ""] = startTime.split(":");
+      const [endHour = "", endMinute = ""] = endTime.split(":");
+      // Form diisi utuh dari data event lalu dipasang sekali, agar peta tidak
+      // pernah dirender dengan nilai default atau dirender ulang saat mode/titik berubah.
+      setForm({
+        ...initialForm,
+        eventType: event.eventType || "event",
+        organizer: event.organizer,
+        organizerType: event.organizerType || "",
+        institution: event.institution || "",
+        title: event.title,
+        category: event.category,
+        eventMode: event.eventMode || initialForm.eventMode,
+        image: event.image || "",
+        description: event.description,
+        descriptionBlocks: event.descriptionBlocks?.length
+          ? event.descriptionBlocks
+          : [{ ...makeBlock("paragraph", "legacy-description"), content: event.description }],
+        purpose: event.purpose || "",
+        targetParticipants: event.targetParticipants || "",
+        speakers: event.speakers || "",
+        date: event.date,
+        durationDays: String(event.durationDays ?? 1),
+        timeZone: event.timeZone || "Asia/Jakarta",
+        time: startTime,
+        startHour,
+        startMinute,
+        endTime,
+        endHour,
+        endMinute,
+        registrationDeadline: event.registrationDeadline || "",
+        location: event.location,
+        latitude: event.latitude ?? null,
+        longitude: event.longitude ?? null,
+        quota: String(event.quota ?? 100),
+        price: String(event.price ?? 0),
+        facilities: parseList(event.facilities),
+        requirements: event.requirements || [],
+        contactPic: event.contactPic || "",
+        eventLink: event.registrationUrl || "",
+        rejectionReason: event.rejectionReason || "",
       });
-    }, 0);
+      setEditingEventId(editId);
+    }).catch((loadError) => {
+      if (!isMounted) return;
+      setError(loadError instanceof Error ? loadError.message : "Gagal memuat pengajuan event.");
+    });
+
     return () => {
       isMounted = false;
-      window.clearTimeout(timer);
     };
-  }, [isAuthLoading, user]);
+  }, [isAuthLoading, user?.id, user?.role, editId]);
 
   const update = <K extends keyof typeof form>(field: K, value: typeof form[K]) => {
     setForm((current) => ({ ...current, [field]: value }));
@@ -330,6 +355,10 @@ export default function EventSubmissionPage() {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (isSubmitting) return;
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
     setError("");
     setFieldErrors({});
 
@@ -954,5 +983,13 @@ export default function EventSubmissionPage() {
       </form>
       )}
     </main>
+  );
+}
+
+export default function EventSubmissionPage() {
+  return (
+    <Suspense fallback={<div className="max-w-4xl mx-auto px-4 py-12 text-sm text-[#6F7580]">Memuat formulir pengajuan...</div>}>
+      <EventSubmissionContent />
+    </Suspense>
   );
 }

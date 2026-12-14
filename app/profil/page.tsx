@@ -225,6 +225,8 @@ export default function ProfilePage() {
       });
     }
 
+    let loadSeq = 0;
+
     async function loadNotificationPrefs() {
       try {
         const prefs = await withTimeout(apiGetNotificationPreferences());
@@ -234,25 +236,28 @@ export default function ProfilePage() {
             updateEvent: prefs.updateEvent,
             generalInfo: prefs.generalInfo,
           });
+          setIsPrefsLoaded(true);
         }
       } catch (err) {
         console.error("Gagal memuat preferensi notifikasi:", err);
-      } finally {
-        if (isMounted) setIsPrefsLoaded(true);
+        if (isMounted) {
+          setPrefError("Gagal memuat preferensi notifikasi.");
+        }
       }
     }
 
     async function loadProfileEvents() {
+      const seq = ++loadSeq;
       try {
         const storedTickets = getRegisteredTickets(userId);
-        if (isMounted) {
+        if (isMounted && seq === loadSeq) {
           setRegisteredEvents(storedTickets);
           setIsProfileLoading(false);
         }
 
         // Ambil tiket resmi dari PostgreSQL
         const serverTickets = await withTimeout(apiGetUserRegistrations()).catch(() => getRegisteredTickets(userId));
-        if (!isMounted) return;
+        if (!isMounted || seq !== loadSeq) return;
         const tickets = serverTickets;
 
         const ticketResults = await Promise.allSettled(
@@ -265,7 +270,7 @@ export default function ProfilePage() {
             }
           })
         );
-        if (!isMounted) return;
+        if (!isMounted || seq !== loadSeq) return;
 
         const resolvedTicketEntries = ticketResults
           .map((result, index) => ({
@@ -289,13 +294,14 @@ export default function ProfilePage() {
         const allowedTicketEntries = resolvedTicketEntries.filter(
           (entry) => !ownEventTicketIds.includes(entry.ticket.eventId)
         );
+        if (!isMounted || seq !== loadSeq) return;
         saveRegisteredTickets(
           userId,
           allowedTicketEntries.map((entry) => entry.ticket),
           { notify: false }
         );
 
-        if (isMounted) {
+        if (isMounted && seq === loadSeq) {
           setRegisteredEvents(allowedTicketEntries.map((entry) => entry.ticket));
           setRegisteredEventStatuses(
             Object.fromEntries(
@@ -306,7 +312,7 @@ export default function ProfilePage() {
       } catch (err) {
         console.error("Gagal memuat data profil:", err);
       } finally {
-        if (isMounted) setIsProfileLoading(false);
+        if (isMounted && seq === loadSeq) setIsProfileLoading(false);
       }
     }
 
@@ -387,11 +393,27 @@ export default function ProfilePage() {
     cancelled: "bg-rose-100 text-rose-800",
   };
 
+  const avatarBlobUrlRef = useRef<string | null>(null);
+
+  const revokeAvatarBlobUrl = () => {
+    if (avatarBlobUrlRef.current) {
+      URL.revokeObjectURL(avatarBlobUrlRef.current);
+      avatarBlobUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeAvatarBlobUrl();
+    };
+  }, []);
+
   const closeEditModal = () => {
     if (editCloseTimerRef.current !== null) {
       window.clearTimeout(editCloseTimerRef.current);
       editCloseTimerRef.current = null;
     }
+    revokeAvatarBlobUrl();
     setIsEditModalOpen(false);
   };
 
@@ -401,6 +423,7 @@ export default function ProfilePage() {
       window.clearTimeout(editCloseTimerRef.current);
       editCloseTimerRef.current = null;
     }
+    revokeAvatarBlobUrl();
     setEditName(authUser.name || "");
     setEditEmail(authUser.email || "");
     setEditUniversity(authUser.university || "");
@@ -416,15 +439,20 @@ export default function ProfilePage() {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       setProfileError("Ukuran foto maksimal 5 MB.");
+      e.target.value = "";
       return;
     }
+    revokeAvatarBlobUrl();
     setEditAvatarFile(file);
     const objectUrl = URL.createObjectURL(file);
+    avatarBlobUrlRef.current = objectUrl;
     setEditAvatarPreview(objectUrl);
     setProfileError(null);
+    e.target.value = "";
   };
 
   const handleRemoveAvatar = () => {
+    revokeAvatarBlobUrl();
     setEditAvatarFile(null);
     setEditAvatarPreview("");
   };
@@ -502,6 +530,7 @@ export default function ProfilePage() {
         editCloseTimerRef.current = window.setTimeout(() => {
           editCloseTimerRef.current = null;
           setProfileSuccess(null);
+          revokeAvatarBlobUrl();
           setIsEditModalOpen(false);
         }, 1000);
       }
@@ -779,7 +808,7 @@ export default function ProfilePage() {
                           >
                             Detail
                           </Link>
-                          {(status === "active" || status === "published") && (
+                          {(status === "active" || status === "published") && !item.archivedAt && (
                             <>
                               <Link
                                 href={`/pengajuan-event?edit=${encodeURIComponent(item.id)}`}
@@ -903,7 +932,7 @@ export default function ProfilePage() {
                   </div>
 
                   <div className="flex sm:flex-col gap-2 w-full sm:w-auto shrink-0">
-                    {!isClosed && ticket.eventPrice > 0 && (
+                    {!isClosed && (
                       <button
                         type="button"
                         onClick={() => setSelectedTicket(ticket)}
@@ -1103,7 +1132,7 @@ export default function ProfilePage() {
       </div>
 
       {/* Modal E-Ticket QR Code */}
-      {selectedTicket && selectedTicket.eventPrice > 0 && (
+      {selectedTicket && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <div className="bg-[#FFFCF6] border border-[#E4DCCF] rounded-xl max-w-sm w-full p-6 shadow-2xl flex flex-col items-center gap-5 text-center animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between w-full border-b border-[#E4DCCF] pb-3">

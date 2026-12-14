@@ -113,10 +113,17 @@ export function getReminderPreferences(userId: string): Record<string, ReminderT
 let reminderWriteQueue = Promise.resolve();
 let reminderMutationSeq = 0;
 let pendingReminderWrites = 0;
+let reminderSessionGen = 0;
+
+export function invalidateNotificationSession() {
+  reminderSessionGen += 1;
+  pendingReminderWrites = 0;
+}
 
 export function setReminderPreference(userId: string, eventId: string, trigger: ReminderTrigger | null) {
   if (!userId || !eventId) return;
-  reminderMutationSeq += 1;
+  const sessionGen = reminderSessionGen;
+  const mutationSeq = ++reminderMutationSeq;
   pendingReminderWrites += 1;
   const previousPreferences = getReminderPreferences(userId);
   const previousTrigger = previousPreferences[eventId];
@@ -131,23 +138,29 @@ export function setReminderPreference(userId: string, eventId: string, trigger: 
   reminderWriteQueue = reminderWriteQueue
     .catch(() => undefined)
     .then(async () => {
+      if (sessionGen !== reminderSessionGen) return;
       try {
         const latestPreferences = getReminderPreferences(userId);
         await apiUpdateNotificationPreferences({
           eventReminders: latestPreferences,
         });
       } catch (err) {
+        if (sessionGen !== reminderSessionGen) return;
         console.error("Gagal menyimpan preferensi pengingat ke database:", err);
-        const currentPreferences = getReminderPreferences(userId);
-        if (previousTrigger) {
-          currentPreferences[eventId] = previousTrigger;
-        } else {
-          delete currentPreferences[eventId];
+        if (reminderMutationSeq === mutationSeq) {
+          const currentPreferences = getReminderPreferences(userId);
+          if (previousTrigger) {
+            currentPreferences[eventId] = previousTrigger;
+          } else {
+            delete currentPreferences[eventId];
+          }
+          localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(currentPreferences));
+          window.dispatchEvent(new Event(notificationChangeEvent));
         }
-        localStorage.setItem(getReminderPreferencesKey(userId), JSON.stringify(currentPreferences));
-        window.dispatchEvent(new Event(notificationChangeEvent));
       } finally {
-        pendingReminderWrites = Math.max(0, pendingReminderWrites - 1);
+        if (sessionGen === reminderSessionGen) {
+          pendingReminderWrites = Math.max(0, pendingReminderWrites - 1);
+        }
       }
     });
 }
@@ -373,10 +386,12 @@ export function generateNotifications(
       });
     }
 
-    const percentage = event.quota ? Math.round(((event.registeredCount || 0) / event.quota) * 100) : 0;
-    if (isInterested && percentage >= 90 && percentage < 100) {
+    const registeredCount = event.registeredCount || 0;
+    const quota = event.quota ?? 0;
+    const percentage = quota > 0 ? Math.floor((registeredCount / quota) * 100) : 0;
+    if (isInterested && quota > 0 && percentage >= 90 && registeredCount < quota) {
       addNotification(userId, {
-        id: `quota-${event.id}-${percentage}`,
+        id: `quota-90-${event.id}`,
         role,
         title: "Kuota hampir penuh",
         message: `Kuota ${event.title} telah terisi ${percentage}%.`,

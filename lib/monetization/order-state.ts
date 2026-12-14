@@ -25,8 +25,8 @@ const TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   failed: ["paid_late"],
   cancelled: ["paid_late"],
   paid: ["refund_pending", "partially_refunded", "refunded", "disputed"],
-  paid_late: ["refund_pending", "refunded"],
-  refund_pending: ["paid", "partially_refunded", "refunded"],
+  paid_late: ["refund_pending", "refunded", "disputed"],
+  refund_pending: ["paid", "partially_refunded", "refunded", "disputed"],
   partially_refunded: ["refund_pending", "refunded", "disputed"],
   disputed: ["paid", "refunded"],
   refunded: [],
@@ -111,9 +111,13 @@ export function decideOutcome(input: OutcomeInput): Outcome {
         : NO_CHANGE;
     case "chargeback":
     case "partial_chargeback":
-      return canTransition(current, "disputed")
-        ? { target: "disputed", grantBenefit: false, needsReview: "Chargeback/sengketa terdeteksi." }
-        : NO_CHANGE;
+      if (canTransition(current, "disputed")) {
+        return { target: "disputed", grantBenefit: false, needsReview: "Chargeback/sengketa terdeteksi." };
+      }
+      if (current !== "disputed") {
+        return { ...NO_CHANGE, needsReview: "Chargeback/sengketa terdeteksi." };
+      }
+      return NO_CHANGE;
     default:
       return { ...NO_CHANGE, needsReview: `Status provider tidak dikenal: ${status}` };
   }

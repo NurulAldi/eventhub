@@ -259,6 +259,6 @@ export async function requestMidtransRefund(input: {
     ok: false,
     refundId: null,
     message: `Midtrans ${code}: ${data.status_message ?? "refund ditolak"}`,
-    ambiguous: response.status >= 500,
+    ambiguous: response.status >= 500 || (Number.isFinite(Number(code)) && Number(code) >= 500),
   };
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
-import { registerStorageUpload } from "@/lib/services/storage-service";
+import { deleteStorageObjectPaths, registerStorageUpload } from "@/lib/services/storage-service";
 
 const maxFileSize = 5 * 1024 * 1024;
 const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
@@ -19,7 +19,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const formData = await request.formData();
+    const formData = await request.formData().catch(() => null);
+    if (!formData) {
+      return NextResponse.json({ error: "Payload form upload tidak valid." }, { status: 400 });
+    }
     const file = formData.get("file");
     const purpose = formData.get("purpose");
     if (!(file instanceof File)) {
@@ -30,6 +33,9 @@ export async function POST(request: NextRequest) {
     }
     if (!allowedTypes.has(file.type)) {
       return NextResponse.json({ error: "Format gambar harus JPG, PNG, WEBP, atau GIF." }, { status: 400 });
+    }
+    if (file.size === 0) {
+      return NextResponse.json({ error: "Berkas gambar tidak boleh kosong." }, { status: 400 });
     }
     if (file.size > maxFileSize) {
       return NextResponse.json({ error: "Ukuran gambar maksimal 5 MB." }, { status: 400 });
@@ -58,7 +64,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (purpose === "event") {
-      await registerStorageUpload(objectPath, user.id);
+      try {
+        await registerStorageUpload(objectPath, user.id);
+      } catch (dbError) {
+        await deleteStorageObjectPaths([objectPath]).catch(() => undefined);
+        throw dbError;
+      }
     }
 
     return NextResponse.json({

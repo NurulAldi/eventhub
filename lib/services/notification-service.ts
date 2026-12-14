@@ -275,7 +275,13 @@ export async function syncUserNotifications(
       const triggerDays = trigger === "7d" ? 7 : trigger === "3d" ? 3 : trigger === "1d" ? 1 : null;
 
       // 2. Notifikasi reminder event tersimpan / didaftarkan (kategori reminder event)
-      if (prefs.reminderEvent && (isInterested || triggerDays !== null) && event.status !== "cancelled" && event.status !== "rejected") {
+      if (
+        prefs.reminderEvent &&
+        (isInterested || triggerDays !== null) &&
+        event.status !== "cancelled" &&
+        event.status !== "rejected" &&
+        event.status !== "completed"
+      ) {
         const deadlineDays = getCalendarDaysDiff(event.registrationDeadline, new Date(), event.timeZone);
         const eventDays = getCalendarDaysDiff(event.date, new Date(), event.timeZone);
 
@@ -345,8 +351,10 @@ export async function syncUserNotifications(
         }
 
         // Kuota hampir penuh (90%)
-        const percentage = event.quota ? Math.round(((event.registeredCount || 0) / event.quota) * 100) : 0;
-        if (percentage >= 90 && percentage < 100) {
+        const registeredCount = event.registeredCount || 0;
+        const quota = event.quota ?? 0;
+        const percentage = quota > 0 ? Math.floor((registeredCount / quota) * 100) : 0;
+        if (quota > 0 && percentage >= 90 && registeredCount < quota) {
           const notifId = `quota-90-${event.id}`;
           await query(
             `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)
@@ -399,9 +407,11 @@ export async function syncUserNotifications(
         const notifId = `submission-${submission.id}-${status}`;
         const message = status === "rejected" && submission.rejectionReason
           ? `Pengajuan event ${submission.title} ditolak. ${submission.rejectionReason}`
-          : status === "pending_review"
-            ? `Pengajuan event ${submission.title} berhasil dikirim dan sedang ditinjau.`
-            : `${config.message.replace("Pengajuan event", `Pengajuan event ${submission.title}`).replace("Event telah", `Event ${submission.title} telah`)}`;
+          : status === "needs_revision" && submission.rejectionReason
+            ? `Pengajuan event ${submission.title} perlu dilengkapi: ${submission.rejectionReason}`
+            : status === "pending_review"
+              ? `Pengajuan event ${submission.title} berhasil dikirim dan sedang ditinjau.`
+              : `${config.message.replace("Pengajuan event", `Pengajuan event ${submission.title}`).replace("Event telah", `Event ${submission.title} telah`)}`;
 
         await query(
           `INSERT INTO user_notifications (id, user_id, role, title, message, href, read)

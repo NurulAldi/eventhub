@@ -324,11 +324,16 @@ export function validateEventInput(
     errors.push("Harga event harus berupa bilangan bulat positif atau 0 (gratis).");
   }
 
+  const minQuota = isInformation ? 0 : 1;
   if (
     data.quota !== undefined &&
-    (typeof data.quota !== "number" || !Number.isInteger(data.quota) || data.quota < 0 || data.quota > MAX_PG_INT4)
+    (typeof data.quota !== "number" || !Number.isInteger(data.quota) || data.quota < minQuota || data.quota > MAX_PG_INT4)
   ) {
-    errors.push("Kuota event harus berupa bilangan bulat lebih besar atau sama dengan 0.");
+    errors.push(
+      isInformation
+        ? "Kuota event harus berupa bilangan bulat lebih besar atau sama dengan 0."
+        : "Kuota event harus berupa bilangan bulat minimal 1 peserta."
+    );
   }
 
   if (data.durationDays !== undefined && (!Number.isInteger(data.durationDays) || data.durationDays < 1)) {
@@ -918,6 +923,12 @@ export async function updateEvent(
     params.push(eventData.status);
     if (eventData.status === "active" && existing.status !== "active") {
       updates.push(`activated_at = CURRENT_TIMESTAMP`);
+    }
+    if (
+      (eventData.status === "active" || eventData.status === "pending_review") &&
+      eventData.rejectionReason === undefined
+    ) {
+      updates.push(`rejection_reason = NULL`);
     }
   }
 

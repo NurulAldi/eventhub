@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
+import { z } from "zod";
 import { authErrorResponse, requireAdmin } from "@/lib/auth";
 import { getPool, queryOne } from "@/lib/db";
+import { isUuid } from "@/lib/monetization/orders";
+import { formatZodError } from "@/lib/validations";
 import type { AdminUser } from "@/types";
+
+const adminPatchUserSchema = z.object({
+  isActive: z.boolean({ message: "Status aktif harus berupa boolean." }).optional(),
+  name: z.string().trim().min(1, { message: "Nama pengguna tidak boleh kosong." }).max(150).optional(),
+  university: z.string().trim().min(1, { message: "Nama universitas/instansi wajib diisi." }).max(255).optional(),
+});
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -26,8 +35,21 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     await requireAdmin();
     const { id } = await params;
 
-    if (!id) {
-      return NextResponse.json({ error: "ID pengguna diperlukan." }, { status: 400 });
+    if (!id || !isUuid(id)) {
+      return NextResponse.json({ error: "ID pengguna tidak valid." }, { status: 400 });
+    }
+
+    const rawBody = await request.json().catch(() => null);
+    if (!rawBody || typeof rawBody !== "object") {
+      return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+    }
+
+    const validation = adminPatchUserSchema.safeParse(rawBody);
+    if (!validation.success) {
+      return NextResponse.json(
+        { error: formatZodError(validation.error) },
+        { status: 400 }
+      );
     }
 
     // Pastikan user ada dan role-nya 'user' (bukan admin)
@@ -43,28 +65,24 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const body = await request.json();
+    const body = validation.data;
     const updates: string[] = [];
     const values: unknown[] = [];
     let paramIndex = 1;
 
     if (body.isActive !== undefined) {
       updates.push(`is_active = $${paramIndex++}`);
-      values.push(Boolean(body.isActive));
+      values.push(body.isActive);
     }
 
-    if (typeof body.name === "string" && body.name.trim()) {
+    if (body.name !== undefined) {
       updates.push(`name = $${paramIndex++}`);
-      values.push(body.name.trim());
+      values.push(body.name);
     }
 
     if (body.university !== undefined) {
-      const trimmedUniversity = typeof body.university === "string" ? body.university.trim() : "";
-      if (!trimmedUniversity) {
-        return NextResponse.json({ error: "Nama universitas/instansi wajib diisi." }, { status: 400 });
-      }
       updates.push(`university = $${paramIndex++}`);
-      values.push(trimmedUniversity);
+      values.push(body.university);
     }
 
     if (updates.length === 0) {
@@ -121,8 +139,8 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
     await requireAdmin();
     const { id } = await params;
 
-    if (!id) {
-      return NextResponse.json({ error: "ID pengguna diperlukan." }, { status: 400 });
+    if (!id || !isUuid(id)) {
+      return NextResponse.json({ error: "ID pengguna tidak valid." }, { status: 400 });
     }
 
     // Pastikan user adalah akun regular (bukan admin)
@@ -146,6 +164,18 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
     let deleted: { id: string } | undefined;
     try {
       await client.query("BEGIN");
+      // Kunci baris user terlebih dahulu agar tidak race dengan pendaftaran event baru
+      const locked = (
+        await client.query<{ id: string }>(
+          "SELECT id FROM users WHERE id = $1 AND role = 'user' FOR UPDATE",
+          [id]
+        )
+      ).rows[0];
+      if (!locked) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Pengguna tidak ditemukan." }, { status: 404 });
+      }
+
       // Putuskan relasi created_by pada event agar foreign key tidak menyebabkan error
       await client.query("UPDATE events SET created_by = NULL WHERE created_by = $1", [id]);
 

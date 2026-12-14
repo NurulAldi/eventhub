@@ -1,6 +1,24 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { invalidateWishlistSession } from "@/lib/wishlist";
+import { invalidateNotificationSession } from "@/lib/notifications";
+
+function clearLastOrderSessionStorage() {
+  if (typeof window === "undefined") return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key && (key === "eventhub_last_order" || key.startsWith("eventhub_last_order:"))) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => sessionStorage.removeItem(key));
+  } catch {
+    // Abaikan error akses sessionStorage (mis. mode privat)
+  }
+}
 
 export type UserRole = "guest" | "user" | "admin";
 
@@ -42,6 +60,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const authSeqRef = useRef(0);
+  const prevUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const currentId = user?.id ?? null;
+    if (prevUserIdRef.current !== currentId) {
+      if (prevUserIdRef.current !== null) {
+        invalidateWishlistSession();
+        invalidateNotificationSession();
+      }
+      prevUserIdRef.current = currentId;
+    }
+  }, [user?.id]);
 
   useEffect(() => {
     let active = true;
@@ -52,7 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     fetch("/api/auth/me", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("Sesi gagal diperiksa.");
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         if (!active || authSeqRef.current !== seq) return;
         setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
       })
@@ -77,10 +107,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "Login gagal.");
     const profile = { ...data, avatarText: data.name.slice(0, 2).toUpperCase() } as UserProfile;
     authSeqRef.current += 1;
+    invalidateWishlistSession();
+    invalidateNotificationSession();
     setUser(profile);
     setIsLoading(false);
     return profile;
@@ -92,7 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Registrasi gagal.");
   };
 
@@ -101,7 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const response = await fetch("/api/auth/me", { cache: "no-store" });
       if (!response.ok || authSeqRef.current !== seq) return;
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (authSeqRef.current !== seq) return;
       setUser(data.user ? { ...data.user, avatarText: data.user.name.slice(0, 2).toUpperCase() } : null);
     } catch {
@@ -120,9 +152,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 503) {
+      if (response.status === 401) {
+        authSeqRef.current += 1;
+        invalidateWishlistSession();
+        invalidateNotificationSession();
+        setUser(null);
+      } else if (response.status === 503) {
         await refreshUser();
       }
       throw new Error(result.error || "Gagal memperbarui profil.");
@@ -139,6 +176,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) throw new Error("Logout gagal.");
     authSeqRef.current += 1;
+    clearLastOrderSessionStorage();
+    invalidateWishlistSession();
+    invalidateNotificationSession();
     setUser(null);
     setIsLoading(false);
   };

@@ -25,7 +25,7 @@ export default function EventLocationPreview({
 
   useEffect(() => {
     const container = mapRef.current;
-    if (!container || mapInstanceRef.current) return;
+    if (!container || mapInstanceRef.current || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
 
     const instance = L.map(container, {
       center: [latitude, longitude],
@@ -44,8 +44,12 @@ export default function EventLocationPreview({
     L.marker([latitude, longitude], { icon: markerIcon }).addTo(instance);
 
     mapInstanceRef.current = instance;
+    const frameId = requestAnimationFrame(() => {
+      instance.invalidateSize();
+    });
 
     return () => {
+      cancelAnimationFrame(frameId);
       instance.remove();
       mapInstanceRef.current = null;
     };

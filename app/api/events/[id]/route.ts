@@ -122,7 +122,7 @@ export async function PATCH(
         body.time !== undefined ||
         body.durationDays !== undefined ||
         body.timeZone !== undefined;
-      if (scheduleChanged && (body.eventType ?? existing.eventType) !== "information") {
+      if ((scheduleChanged || existing.status === "needs_revision") && (body.eventType ?? existing.eventType) !== "information") {
         const scheduleError = getEventSubmissionWindowError(
           body.date ?? existing.date,
           body.durationDays ?? existing.durationDays ?? 1,
