@@ -72,6 +72,10 @@ export async function sendVerificationEmail(
   });
 
   if (!response.ok) {
-    throw new Error(`Layanan email menolak pengiriman (HTTP ${response.status}).`);
+    const errorBody = (await response.json().catch(() => null)) as { message?: string } | null;
+    const detail = typeof errorBody?.message === "string" && errorBody.message.trim()
+      ? ` ${errorBody.message.trim()}`
+      : "";
+    throw new Error(`Layanan email menolak pengiriman (HTTP ${response.status}).${detail}`);
   }
 }

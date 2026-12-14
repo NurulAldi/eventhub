@@ -55,11 +55,21 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
           {/* Badges on image */}
           <div className="absolute top-2 left-2 flex flex-col gap-1">
             {event.promotion && (
-              <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px] font-semibold shadow-sm">
-                {event.promotion.type === "featured"
-                  ? "Featured · Promosi"
-                  : `Pin · ${event.promotion.category ?? event.category} · Promosi`}
-              </span>
+              event.promotion.type === "featured" ? (
+                <span
+                  title="Featured · Promosi"
+                  aria-label="Featured · Promosi"
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-amber-500 text-white shadow-sm"
+                >
+                  <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5v6l1 1 1-1v-6h5v-2l-2-2z" />
+                  </svg>
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px] font-semibold shadow-sm">
+                  {`Pin · ${event.promotion.category ?? event.category} · Promosi`}
+                </span>
+              )
             )}
             {!isInformation && !isClosed && !executionStatus && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 backdrop-blur-sm text-green-700 text-[11px] font-semibold shadow-sm border border-green-100">

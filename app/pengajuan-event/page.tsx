@@ -1,6 +1,7 @@
 "use client";
 
 import { DragEvent, FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { apiCreateEvent, apiGetEventById, apiUpdateEvent } from "@/lib/api";
@@ -652,20 +653,33 @@ function EventSubmissionContent() {
           {error}
         </div>
       )}
-      {!editingEventId && user?.postingAccess?.enforced && (
+      {!editingEventId && user?.role === "user" && user?.postingAccess && (
         user.postingAccess.active ? (
-          <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-            Akses posting aktif sampai{" "}
-            {new Date(user.postingAccess.expiresAt as string).toLocaleString("id-ID", {
-              dateStyle: "long",
-              timeStyle: "short",
-            })}
-            . Akses ini bukan verifikasi identitas; setiap pengajuan tetap menunggu review admin.
+          user.postingAccess.enforced ? (
+            <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+              Akses posting aktif sampai{" "}
+              {new Date(user.postingAccess.expiresAt as string).toLocaleString("id-ID", {
+                dateStyle: "long",
+                timeStyle: "short",
+              })}
+              . Akses ini bukan verifikasi identitas; setiap pengajuan tetap menunggu review admin.
+            </div>
+          ) : null
+        ) : user.postingAccess.enforced ? (
+          <div role="alert" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Akses posting Anda belum aktif atau sudah kedaluwarsa, sehingga pengajuan event baru akan ditolak. Silakan{" "}
+            <Link href="/langganan" className="font-bold underline">
+              beli hak posting
+            </Link>{" "}
+            atau hubungi admin.
           </div>
         ) : (
-          <div role="alert" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Akses posting Anda belum aktif atau sudah kedaluwarsa, sehingga pengajuan event baru akan ditolak.
-            <a href="/langganan" className="font-semibold underline">Aktifkan akses posting</a> atau hubungi admin.
+          <div className="mb-6 rounded-xl border border-[#E4DCCF] bg-[#FFFCF6] px-4 py-3 text-sm text-[#29374A]">
+            Belum memiliki hak posting?{" "}
+            <Link href="/langganan" className="font-bold underline">
+              beli hak posting
+            </Link>
+            .
           </div>
         )
       )}
