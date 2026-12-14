@@ -421,7 +421,7 @@ export async function getUserSubmissions(userId: string): Promise<Event[]> {
   if (!userId) return [];
   await syncEventStatuses();
   const rows = await query<DatabaseEventRow>(
-    `SELECT * FROM events
+    `SELECT *, ${PROMOTION_LABEL_COLUMNS} FROM events
      WHERE created_by = $1
      ORDER BY COALESCE(updated_at, created_at) DESC NULLS LAST, created_at DESC;`,
     [userId]

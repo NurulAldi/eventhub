@@ -940,9 +940,13 @@ export default function ProfilePage() {
                           {(status === "active" || status === "published") && !item.archivedAt && (
                             <Link
                               href={`/promosi/${encodeURIComponent(item.id)}`}
-                              className="px-2.5 py-1.5 border border-[#315E9E] text-[#315E9E] text-[11px] font-bold rounded-md hover:bg-[#EEF3FA] transition"
+                              className={
+                                item.promotion
+                                  ? "px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-md hover:bg-emerald-700 transition"
+                                  : "px-2.5 py-1.5 border border-[#315E9E] text-[#315E9E] text-[11px] font-bold rounded-md hover:bg-[#EEF3FA] transition"
+                              }
                             >
-                              Promosi
+                              {item.promotion ? "Promoted" : "Promosi"}
                             </Link>
                           )}
                           {needsExtension && (

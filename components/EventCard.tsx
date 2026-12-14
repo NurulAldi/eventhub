@@ -24,7 +24,7 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
   const lifecycle = getEventLifecycleStatus(event);
   const isInformation = event.eventType === "information";
   const isClosed = !isInformation && lifecycle.isClosed;
-  const executionStatus = isInformation ? "" : lifecycle.label;
+  const executionStatus = isInformation || lifecycle.stage === "deadline_countdown" ? "" : lifecycle.label;
 
   const popularityLabel = isInformation ? "" : getPopularityLabel(event);
   const categoryColorClass = CATEGORY_COLORS[event.category] ?? "bg-gray-100 text-gray-700";
@@ -54,30 +54,38 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
           />
           {/* Badges on image */}
           <div className="absolute top-2 left-2 flex flex-col gap-1">
-            {event.promotion && (
-              event.promotion.type === "featured" ? (
-                <span
-                  title="Featured · Promosi"
-                  aria-label="Featured · Promosi"
-                  className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-amber-500 text-white shadow-sm"
-                >
-                  <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5v6l1 1 1-1v-6h5v-2l-2-2z" />
-                  </svg>
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px] font-semibold shadow-sm">
-                  {`Pin · ${event.promotion.category ?? event.category} · Promosi`}
-                </span>
-              )
-            )}
-            {!isInformation && !isClosed && !executionStatus && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 backdrop-blur-sm text-green-700 text-[11px] font-semibold shadow-sm border border-green-100">
-                <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                </svg>
-                Terverifikasi
-              </span>
+            {(event.promotion || (!isClosed && !isInformation && event.registrationDeadline && lifecycle.deadlineDays !== null && lifecycle.deadlineDays >= 0)) && (
+              <div className="flex items-center gap-1.5">
+                {event.promotion && (
+                  <span
+                    title={
+                      event.promotion.type === "featured"
+                        ? "Featured · Promosi"
+                        : `Pin · ${event.promotion.category ?? event.category} · Promosi`
+                    }
+                    aria-label={
+                      event.promotion.type === "featured"
+                        ? "Featured · Promosi"
+                        : `Pin · ${event.promotion.category ?? event.category} · Promosi`
+                    }
+                    className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-amber-500 text-white shadow-sm"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5v6l1 1 1-1v-6h5v-2l-2-2z" />
+                    </svg>
+                  </span>
+                )}
+                {!isClosed && !isInformation && event.registrationDeadline && lifecycle.deadlineDays !== null && lifecycle.deadlineDays > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-[11px] font-bold shadow-sm">
+                    {lifecycle.deadlineDays} hari lagi
+                  </span>
+                )}
+                {!isClosed && !isInformation && event.registrationDeadline && lifecycle.deadlineDays === 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold shadow-sm">
+                    Hari Terakhir
+                  </span>
+                )}
+              </div>
             )}
             {(isClosed || executionStatus) && (
               <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
@@ -150,16 +158,6 @@ export default function EventCard({ event, showPrice = true }: EventCardProps) {
                 <span className="text-orange-600 font-semibold">
                   Deadline {new Date(`${event.registrationDeadline}T00:00:00`).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}
                 </span>
-                {lifecycle.deadlineDays !== null && lifecycle.deadlineDays > 0 && (
-                  <span className="ml-auto px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-700 text-[10px] font-bold shrink-0">
-                    {lifecycle.deadlineDays} hari lagi
-                  </span>
-                )}
-                {lifecycle.deadlineDays === 0 && (
-                  <span className="ml-auto px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
-                    Hari Terakhir
-                  </span>
-                )}
               </div>
             )}
           </div>
