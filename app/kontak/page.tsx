@@ -5,7 +5,7 @@ import InfoPageShell from "@/components/InfoPageShell";
 export const metadata: Metadata = {
   title: "Kontak Kami",
   description:
-    "Hubungi pengelola resmi EventHub Kampus melalui email admin@eventhubkampus.id, WhatsApp +6282285049509, atau informasi domisili pengelola.",
+    "Hubungi pengelola resmi EventHub Kampus melalui email nurulaldi333@gmail.com, WhatsApp +6282285049509, atau informasi domisili pengelola.",
 };
 
 const SUPPORT_TOPICS = [
@@ -56,11 +56,11 @@ export default function KontakPage() {
                 Untuk korespondensi resmi, kendala pembayaran, dan pengajuan verifikasi.
               </p>
               <p className="text-sm font-semibold text-blue-700 break-all">
-                admin@eventhubkampus.id
+                nurulaldi333@gmail.com
               </p>
             </div>
             <a
-              href="mailto:admin@eventhubkampus.id"
+              href="mailto:nurulaldi333@gmail.com"
               className="inline-flex items-center justify-center px-4 py-2.5 rounded-lg bg-white border border-gray-300 text-gray-800 text-xs font-semibold hover:border-blue-600 hover:text-blue-700 transition-colors"
             >
               Kirim Email Sekarang

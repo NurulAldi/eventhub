@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
+import { isAutomatedPaymentActive } from "@/lib/monetization/config";
 import {
   getOrderRow,
   orderToView,
@@ -29,7 +30,13 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     }
 
     const wantsSync = request.nextUrl.searchParams.get("sync") === "1";
-    if (wantsSync && row.user_id === user.id && isMidtransConfigured() && ["pending", "expired"].includes(row.status)) {
+    if (
+      wantsSync &&
+      row.user_id === user.id &&
+      isAutomatedPaymentActive() &&
+      isMidtransConfigured() &&
+      ["pending", "expired"].includes(row.status)
+    ) {
       const limit = await checkRateLimit(`order-sync:${user.id}`, 20, 60_000);
       if (!limit.success) return createRateLimitErrorResponse(limit);
       try {

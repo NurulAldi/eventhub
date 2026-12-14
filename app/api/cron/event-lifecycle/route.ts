@@ -5,11 +5,12 @@ import { query } from "@/lib/db";
 import { reconcileRecentOrders } from "@/lib/monetization/orders";
 import { releaseStalePromotions } from "@/lib/monetization/promotions";
 import { deliverDuePaymentEmails } from "@/lib/monetization/payment-emails";
+import { isAutomatedPaymentActive } from "@/lib/monetization/config";
 import { isMidtransConfigured } from "@/lib/payments/midtrans";
 
 /** Rekonsiliasi pembayaran; kegagalannya tidak boleh menutupi hasil job lifecycle. */
 async function runPaymentReconcile() {
-  if (!isMidtransConfigured()) return { skipped: true };
+  if (!isAutomatedPaymentActive() || !isMidtransConfigured()) return { skipped: true };
   const [run] = await query<{ id: string }>(
     "INSERT INTO cron_job_runs (job_name, status) VALUES ('payment_reconcile', 'running') RETURNING id"
   );

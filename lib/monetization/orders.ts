@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { getPool, query, queryOne } from "@/lib/db";
-import { DAY_MS } from "@/lib/monetization/config";
+import { DAY_MS, isAutomatedPaymentActive } from "@/lib/monetization/config";
 import { grantPostingAccess } from "@/lib/monetization/entitlements";
 import { enqueuePaymentEmail, tryDeliverPaymentEmails } from "@/lib/monetization/payment-emails";
 import {
@@ -99,7 +99,7 @@ function toView(row: OrderRow): OrderView {
     expiresAt: new Date(row.expires_at).toISOString(),
     paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
     createdAt: new Date(row.created_at).toISOString(),
-    redirectUrl: pending ? row.provider_redirect_url : null,
+    redirectUrl: pending && isAutomatedPaymentActive() ? row.provider_redirect_url : null,
     needsReview: row.needs_review,
   };
 }

@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { query, queryOne } from "@/lib/db";
+import { isAutomatedPaymentActive } from "@/lib/monetization/config";
 import {
   PROMOTION_CAPACITY,
   fittingDurations,
@@ -302,7 +303,7 @@ export async function getPromotionOffer(userId: string, eventId: string): Promis
         category: currentRow.category,
         endsAt: currentRow.ends_at ? new Date(currentRow.ends_at).toISOString() : null,
         status: currentRow.status,
-        redirectUrl: currentRow.provider_redirect_url ?? null,
+        redirectUrl: isAutomatedPaymentActive() ? (currentRow.provider_redirect_url ?? null) : null,
         expiresAt: currentRow.expires_at ? new Date(currentRow.expires_at).toISOString() : null,
       }
     : null;

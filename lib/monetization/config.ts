@@ -15,3 +15,21 @@ export const MAX_ADMIN_GRANT_DAYS = 366;
 export function isPostingAccessEnforced(): boolean {
   return process.env.MONETIZATION_ENABLED === "true";
 }
+
+export const PAYMENT_ACTIVATION_MESSAGE =
+  "Sistem pembayaran otomatis sedang dalam tahap aktivasi.";
+
+export const PAYMENT_ACTIVATION_DETAIL =
+  "Integrasi payment gateway mode produksi sedang dalam proses verifikasi. Pemanggilan pembayaran otomatis dinonaktifkan sementara demi keamanan transaksi.";
+
+/**
+ * Pembayaran otomatis (Snap / Status API di jalur publik) hanya diaktifkan
+ * setelah akun payment gateway disetujui untuk mode Production.
+ */
+export function isAutomatedPaymentActive(): boolean {
+  return (
+    process.env.MIDTRANS_IS_PRODUCTION === "true" &&
+    Boolean(process.env.MIDTRANS_SERVER_KEY?.startsWith("Mid-server-")) &&
+    Boolean(process.env.MIDTRANS_SIGNATURE_SECRET_KEY)
+  );
+}

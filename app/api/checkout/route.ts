@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authErrorResponse, requireUser } from "@/lib/auth";
+import {
+  isAutomatedPaymentActive,
+  PAYMENT_ACTIVATION_MESSAGE,
+} from "@/lib/monetization/config";
 import { CheckoutError, createCheckoutOrder } from "@/lib/monetization/orders";
 import {
   isMidtransConfigured,
@@ -16,6 +20,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Pembelian hanya untuk akun pengguna." },
         { status: 403 }
+      );
+    }
+    if (!isAutomatedPaymentActive()) {
+      return NextResponse.json(
+        { error: PAYMENT_ACTIVATION_MESSAGE, code: "PAYMENT_ACTIVATION_IN_PROGRESS" },
+        { status: 503 }
       );
     }
     if (!isMidtransConfigured()) {
